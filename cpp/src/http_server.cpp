@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sstream>
 
 #include "httplib.h"
@@ -141,6 +142,12 @@ bool require_user(const httplib::Request& req, AuthService& auth, const Config& 
   return auth.verify_session_cookie(it->second, out);
 }
 
+std::optional<std::string> json_string(const json& input, const char* key) {
+  if (!input.contains(key) || input[key].is_null()) return std::nullopt;
+  if (!input[key].is_string()) throw AppError("字段类型不对");
+  return input[key].get<std::string>();
+}
+
 json parse_body(const httplib::Request& req, bool& ok) {
   ok = true;
   if (req.body.empty()) return json::object();
@@ -219,6 +226,8 @@ bool HttpServer::listen() {
                   {"emailVerified", result.user.email_verified}}}});
     } catch (const AppError& err) {
       handle_app_error(res, err);
+    } catch (const json::exception&) {
+      set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
     }
   });
 
@@ -239,6 +248,8 @@ bool HttpServer::listen() {
                   {"emailVerified", result.user.email_verified}}}});
     } catch (const AppError& err) {
       handle_app_error(res, err);
+    } catch (const json::exception&) {
+      set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
     }
   });
 
@@ -273,6 +284,8 @@ bool HttpServer::listen() {
       set_json(res, 200, {{"ok", true}, {"account", account_json(store_.read_account(user.id))}});
     } catch (const AppError& err) {
       handle_app_error(res, err);
+    } catch (const json::exception&) {
+      set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
     }
   });
 
@@ -297,6 +310,8 @@ bool HttpServer::listen() {
       set_json(res, 200, {{"ok", true}, {"novel", novel_json(novel)}});
     } catch (const AppError& err) {
       handle_app_error(res, err);
+    } catch (const json::exception&) {
+      set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
     }
   });
 
@@ -309,6 +324,8 @@ bool HttpServer::listen() {
       set_json(res, 200, {{"ok", true}, {"detail", detail_json(*detail)}});
     } catch (const AppError& err) {
       handle_app_error(res, err);
+    } catch (const json::exception&) {
+      set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
     }
   });
 
@@ -333,6 +350,8 @@ bool HttpServer::listen() {
       set_json(res, 200, {{"ok", true}, {"novel", novel ? novel_json(*novel) : json(nullptr)}});
     } catch (const AppError& err) {
       handle_app_error(res, err);
+    } catch (const json::exception&) {
+      set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
     }
   });
 
@@ -347,6 +366,8 @@ bool HttpServer::listen() {
       set_json(res, 200, {{"ok", true}});
     } catch (const AppError& err) {
       handle_app_error(res, err);
+    } catch (const json::exception&) {
+      set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
     }
   });
 
@@ -360,10 +381,8 @@ bool HttpServer::listen() {
     try {
       OutlineInput node;
       node.novel_id = req.matches[1];
-      if (input.contains("id") && !input["id"].is_null()) node.id = input["id"].get<std::string>();
-      if (input.contains("parentId") && !input["parentId"].is_null()) {
-        node.parent_id = input["parentId"].get<std::string>();
-      }
+      if (auto id = json_string(input, "id")) node.id = *id;
+      if (auto parent = json_string(input, "parentId")) node.parent_id = *parent;
       node.kind = input.value("kind", "chapter");
       node.title = input.value("title", "");
       node.summary = input.value("summary", "");
@@ -381,6 +400,8 @@ bool HttpServer::listen() {
                   {"status", saved->status}}}});
     } catch (const AppError& err) {
       handle_app_error(res, err);
+    } catch (const json::exception&) {
+      set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
     }
   });
 
@@ -398,6 +419,8 @@ bool HttpServer::listen() {
                  set_json(res, 200, {{"ok", true}});
                } catch (const AppError& err) {
                  handle_app_error(res, err);
+               } catch (const json::exception&) {
+                 set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
                }
              });
 
@@ -417,6 +440,8 @@ bool HttpServer::listen() {
                set_json(res, 200, {{"ok", true}});
              } catch (const AppError& err) {
                handle_app_error(res, err);
+             } catch (const json::exception&) {
+               set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
              }
            });
 
@@ -430,10 +455,10 @@ bool HttpServer::listen() {
     try {
       ChapterInput ch;
       ch.novel_id = req.matches[1];
-      if (input.contains("id") && !input["id"].is_null()) ch.id = input["id"].get<std::string>();
+      if (auto id = json_string(input, "id")) ch.id = *id;
       ch.title = input.value("title", "");
       ch.body = input.value("body", "");
-      if (input.contains("nodeId") && !input["nodeId"].is_null()) ch.node_id = input["nodeId"].get<std::string>();
+      if (auto node_id = json_string(input, "nodeId")) ch.node_id = *node_id;
       auto saved = store_.save_chapter(user.id, ch);
       if (!saved) return set_json(res, 404, {{"ok", false}, {"error", "找不到这部作品"}});
       set_json(res, 200,
@@ -448,6 +473,8 @@ bool HttpServer::listen() {
                   {"updatedAt", saved->updated_at}}}});
     } catch (const AppError& err) {
       handle_app_error(res, err);
+    } catch (const json::exception&) {
+      set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
     }
   });
 
@@ -465,6 +492,8 @@ bool HttpServer::listen() {
                  set_json(res, 200, {{"ok", true}});
                } catch (const AppError& err) {
                  handle_app_error(res, err);
+               } catch (const json::exception&) {
+                 set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
                }
              });
 
@@ -481,7 +510,7 @@ bool HttpServer::listen() {
              try {
                CharacterInput person;
                person.novel_id = req.matches[1];
-               if (input.contains("id") && !input["id"].is_null()) person.id = input["id"].get<std::string>();
+               if (auto id = json_string(input, "id")) person.id = *id;
                person.name = input.value("name", "");
                person.role = input.value("role", "");
                person.bio = input.value("bio", "");
@@ -496,6 +525,8 @@ bool HttpServer::listen() {
                            {"bio", saved->bio}}}});
              } catch (const AppError& err) {
                handle_app_error(res, err);
+             } catch (const json::exception&) {
+               set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
              }
            });
 
@@ -513,6 +544,8 @@ bool HttpServer::listen() {
                  set_json(res, 200, {{"ok", true}});
                } catch (const AppError& err) {
                  handle_app_error(res, err);
+               } catch (const json::exception&) {
+                 set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
                }
              });
 
@@ -532,6 +565,8 @@ bool HttpServer::listen() {
       set_json(res, 200, {{"ok", true}, {"reply", result.reply}});
     } catch (const AppError& err) {
       handle_app_error(res, err);
+    } catch (const json::exception&) {
+      set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
     }
   });
 

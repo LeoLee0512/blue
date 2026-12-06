@@ -11,6 +11,7 @@ namespace langao {
 struct Database::Impl {
   PGconn* conn{nullptr};
   std::string error;
+  bool ok{false};
   mutable std::mutex mu;
 };
 
@@ -43,12 +44,19 @@ std::string Database::last_error() const {
   return impl_->error;
 }
 
+bool Database::last_ok() const {
+  if (!impl_) return false;
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  return impl_->ok;
+}
+
 bool Database::exec(std::string_view sql) {
   if (!connected()) return false;
   std::lock_guard<std::mutex> lock(impl_->mu);
   PGresult* res = PQexec(impl_->conn, std::string(sql).c_str());
   const ExecStatusType status = PQresultStatus(res);
   const bool ok = status == PGRES_COMMAND_OK || status == PGRES_TUPLES_OK;
+  impl_->ok = ok;
   if (!ok) impl_->error = PQerrorMessage(impl_->conn);
   PQclear(res);
   return ok;
@@ -79,8 +87,16 @@ std::vector<Database::Row> Database::query(std::string_view sql, const std::vect
 
   PGresult* res = PQexecParams(impl_->conn, std::string(sql).c_str(), static_cast<int>(params.size()),
                                nullptr, values.data(), nullptr, nullptr, 0);
-  if (PQresultStatus(res) != PGRES_TUPLES_OK) {
+  const auto status = PQresultStatus(res);
+  // DML without RETURNING is COMMAND_OK and still a successful write.
+  if (status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK) {
+    impl_->ok = false;
     impl_->error = PQerrorMessage(impl_->conn);
+    PQclear(res);
+    return rows;
+  }
+  impl_->ok = true;
+  if (status == PGRES_COMMAND_OK) {
     PQclear(res);
     return rows;
   }

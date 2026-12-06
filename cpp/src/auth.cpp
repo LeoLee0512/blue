@@ -14,6 +14,7 @@
 
 #include "langao/base64url.hpp"
 #include "langao/errors.hpp"
+#include "langao/utf8.hpp"
 
 namespace langao {
 namespace {
@@ -143,6 +144,7 @@ std::string AuthService::create_session(const SessionUser& user) {
       "insert into session (id, \"expiresAt\", token, \"userId\") "
       "values ($1, now() + interval '14 days', $2, $3)",
       {sid, token, user.id});
+  if (!db_.last_ok()) throw AppError("登录会话没有建立");
   return token;
 }
 
@@ -172,16 +174,20 @@ AuthResult AuthService::register_user(std::string_view email, std::string_view p
     return out;
   }
   const std::string uid = random_id("user");
-  std::string display = trim_ascii(name);
+  std::string display = clip_text(name, 80);
   if (display.empty()) display = em.substr(0, em.find('@'));
   const std::string hashed = hash_password(password);
-  db_.query(
-      "insert into \"user\" (id, name, email, \"emailVerified\") values ($1, $2, $3, true)",
-      {uid, display, em});
-  db_.query(
-      "insert into account (id, \"accountId\", \"providerId\", \"userId\", password) "
-      "values ($1, $2, 'credential', $3, $4)",
-      {random_id("acc"), em, uid, hashed});
+  // One statement so a unique-email race cannot leave a user without a password.
+  auto inserted = db_.query(
+      "with new_user as ("
+      "  insert into \"user\" (id, name, email, \"emailVerified\") values ($1, $2, $3, true) returning id"
+      ") insert into account (id, \"accountId\", \"providerId\", \"userId\", password) "
+      "select $4, $5, 'credential', id, $6 from new_user returning \"userId\"",
+      {uid, display, em, random_id("acc"), em, hashed});
+  if (inserted.empty() || !db_.last_ok()) {
+    out.error = "注册没有完成";
+    return out;
+  }
 
   out.ok = true;
   out.user = SessionUser{uid, em, display, true};
@@ -202,6 +208,9 @@ AuthResult AuthService::login(std::string_view email, std::string_view password)
       "where a.\"providerId\" = 'credential' and a.\"accountId\" = $1 limit 1",
       {em});
   if (rows.empty() || rows[0].cols.size() < 5) {
+    // Spend a hash so missing accounts don't return faster than a wrong password.
+    static const std::string dummy = hash_password("not-a-real-password");
+    verify_password(password, dummy);
     out.error = "邮箱或密码不对";
     return out;
   }

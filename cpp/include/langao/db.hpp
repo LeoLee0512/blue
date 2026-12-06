@@ -18,6 +18,8 @@ class Database {
 
   bool connected() const;
   std::string last_error() const;
+  /** False when the most recent exec/query failed (empty rows alone are not a failure). */
+  bool last_ok() const;
 
   /** Run a SQL file (multiple statements). Returns false on failure. */
   bool exec_file(std::string_view path);

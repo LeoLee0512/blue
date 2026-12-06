@@ -59,6 +59,10 @@ std::vector<std::string> split_csv(std::string_view raw, const std::vector<std::
   return out.empty() ? fallback : out;
 }
 
+void ensure_write(Database& db) {
+  if (!db.last_ok()) throw AppError("没有写入");
+}
+
 bool known_genre(std::string_view genre) {
   for (const auto& g : genres()) {
     if (g == genre) return true;
@@ -147,6 +151,7 @@ void Store::touch_novel(std::string_view user_id, std::string_view novel_id) {
   if (!db_.connected()) return;
   db_.query("update novels set updated_at = now() where id = $1 and user_id = $2",
             {std::string(novel_id), std::string(user_id)});
+  ensure_write(db_);
 }
 
 std::optional<Novel> Store::owned_novel(std::string_view user_id, std::string_view novel_id) {
@@ -155,7 +160,10 @@ std::optional<Novel> Store::owned_novel(std::string_view user_id, std::string_vi
       "select id, title, genre, logline, premise, style_notes, so_far, ledger, commentary, "
       "updated_at::text from novels where id = $1 and user_id = $2 limit 1",
       {std::string(novel_id), std::string(user_id)});
-  if (rows.empty()) return std::nullopt;
+  if (rows.empty()) {
+    ensure_write(db_);
+    return std::nullopt;
+  }
   return map_novel_row(rows[0]);
 }
 
@@ -300,7 +308,7 @@ Novel Store::create_novel(std::string_view user_id, std::string_view title, std:
       "returning id, title, genre, logline, premise, style_notes, so_far, ledger, commentary, "
       "updated_at::text",
       {novel.id, std::string(user_id), novel.title, novel.genre, novel.logline});
-  if (rows.empty()) throw AppError("创建作品失败");
+  if (rows.empty()) throw AppError(db_.last_ok() ? "创建作品失败" : "没有写入");
   return map_novel_row(rows[0]);
 }
 
@@ -318,7 +326,10 @@ std::optional<Novel> Store::update_novel(std::string_view user_id, const NovelUp
       {title, genre, clip_text(input.logline, 400), clip_text(input.premise, 6000),
        clip_text(input.style_notes, 2400), clip_text(input.so_far, 2400), clip_text(input.ledger, 8000),
        input.id, std::string(user_id)});
-  if (rows.empty()) return std::nullopt;
+  if (rows.empty()) {
+    ensure_write(db_);
+    return std::nullopt;
+  }
   return map_novel_row(rows[0]);
 }
 
@@ -331,6 +342,7 @@ bool Store::delete_novel(std::string_view user_id, std::string_view novel_id) {
   db_.query("delete from chapters where user_id = $1 and novel_id = $2", {uid, nid_str});
   db_.query("delete from outline_nodes where user_id = $1 and novel_id = $2", {uid, nid_str});
   auto rows = db_.query("delete from novels where user_id = $1 and id = $2 returning id", {uid, nid_str});
+  ensure_write(db_);
   return !rows.empty();
 }
 
@@ -353,7 +365,10 @@ std::optional<OutlineNode> Store::save_outline_node(std::string_view user_id, co
         "where id = $5 and novel_id = $6 and user_id = $7 "
         "returning id, parent_id, kind, title, summary, sort_order, status",
         {parent_id, kind, title, summary, *input.id, input.novel_id, std::string(user_id)});
-    if (rows.empty()) return std::nullopt;
+    if (rows.empty()) {
+      ensure_write(db_);
+      return std::nullopt;
+    }
     touch_novel(user_id, input.novel_id);
     return map_node(rows[0]);
   }
@@ -368,6 +383,7 @@ std::optional<OutlineNode> Store::save_outline_node(std::string_view user_id, co
       "values ($1, $2, $3, nullif($4, ''), $5, $6, $7, $8) "
       "returning id, parent_id, kind, title, summary, sort_order, status",
       {id, input.novel_id, std::string(user_id), parent_id, kind, title, summary, next});
+  ensure_write(db_);
   touch_novel(user_id, input.novel_id);
   if (rows.empty()) return std::nullopt;
   return map_node(rows[0]);
@@ -396,6 +412,7 @@ bool Store::delete_outline_node(std::string_view user_id, std::string_view novel
   }
   for (const auto& id : drop) {
     db_.query("delete from outline_nodes where id = $1 and user_id = $2", {id, std::string(user_id)});
+    ensure_write(db_);
   }
   touch_novel(user_id, novel_id);
   return true;
@@ -421,6 +438,7 @@ std::optional<std::string> Store::apply_template(std::string_view user_id, std::
         "values ($1, $2, $3, nullif($4, ''), $5, $6, $7, $8)",
         {id, std::string(novel_id), std::string(user_id), parent, to_string(node.kind), node.title,
          node.summary, std::to_string(order)});
+    ensure_write(db_);
     ++order;
   }
   touch_novel(user_id, novel_id);
@@ -446,7 +464,10 @@ std::optional<Chapter> Store::save_chapter(std::string_view user_id, const Chapt
         "where id = $4 and novel_id = $5 and user_id = $6 "
         "returning id, node_id, title, body, fact, sort_order, updated_at::text",
         {title, body, node_id, *input.id, input.novel_id, std::string(user_id)});
-    if (rows.empty()) return std::nullopt;
+    if (rows.empty()) {
+      ensure_write(db_);
+      return std::nullopt;
+    }
     touch_novel(user_id, input.novel_id);
     return map_chapter(rows[0]);
   }
@@ -461,6 +482,7 @@ std::optional<Chapter> Store::save_chapter(std::string_view user_id, const Chapt
       "values ($1, $2, $3, nullif($4, ''), $5, $6, $7) "
       "returning id, node_id, title, body, fact, sort_order, updated_at::text",
       {id, input.novel_id, std::string(user_id), node_id, title, body, next});
+  ensure_write(db_);
   touch_novel(user_id, input.novel_id);
   if (rows.empty()) return std::nullopt;
   return map_chapter(rows[0]);
@@ -471,6 +493,7 @@ bool Store::delete_chapter(std::string_view user_id, std::string_view novel_id,
   auto rows = db_.query(
       "delete from chapters where id = $1 and novel_id = $2 and user_id = $3 returning id",
       {std::string(chapter_id), std::string(novel_id), std::string(user_id)});
+  ensure_write(db_);
   if (rows.empty()) return false;
   touch_novel(user_id, novel_id);
   return true;
@@ -489,7 +512,10 @@ std::optional<Character> Store::save_character(std::string_view user_id, const C
         "where id = $4 and novel_id = $5 and user_id = $6 "
         "returning id, name, role, bio",
         {name, role, bio, *input.id, input.novel_id, std::string(user_id)});
-    if (rows.empty()) return std::nullopt;
+    if (rows.empty()) {
+      ensure_write(db_);
+      return std::nullopt;
+    }
     touch_novel(user_id, input.novel_id);
     return map_character(rows[0]);
   }
@@ -502,8 +528,11 @@ std::optional<Character> Store::save_character(std::string_view user_id, const C
         "update characters set role = $1, bio = $2 where id = $3 and user_id = $4 "
         "returning id, name, role, bio",
         {role, bio, same[0].cols[0], std::string(user_id)});
+    if (rows.empty()) {
+      ensure_write(db_);
+      return std::nullopt;
+    }
     touch_novel(user_id, input.novel_id);
-    if (rows.empty()) return std::nullopt;
     return map_character(rows[0]);
   }
 
@@ -516,8 +545,9 @@ std::optional<Character> Store::save_character(std::string_view user_id, const C
       "insert into characters (id, novel_id, user_id, name, role, bio, sort_order) "
       "values ($1, $2, $3, $4, $5, $6, $7) returning id, name, role, bio",
       {id, input.novel_id, std::string(user_id), name, role, bio, next});
-  touch_novel(user_id, input.novel_id);
+  ensure_write(db_);
   if (rows.empty()) return std::nullopt;
+  touch_novel(user_id, input.novel_id);
   return map_character(rows[0]);
 }
 
@@ -526,6 +556,7 @@ bool Store::delete_character(std::string_view user_id, std::string_view novel_id
   auto rows = db_.query(
       "delete from characters where id = $1 and novel_id = $2 and user_id = $3 returning id",
       {std::string(character_id), std::string(novel_id), std::string(user_id)});
+  ensure_write(db_);
   if (rows.empty()) return false;
   touch_novel(user_id, novel_id);
   return true;
