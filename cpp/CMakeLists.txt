@@ -72,4 +72,8 @@ if(LANGAO_BUILD_TESTS)
   add_executable(langao_utf8_test tests/utf8_test.cpp)
   target_link_libraries(langao_utf8_test PRIVATE langao_core)
   add_test(NAME utf8 COMMAND langao_utf8_test)
+
+  add_executable(langao_auth_cookie_test tests/auth_cookie_test.cpp)
+  target_link_libraries(langao_auth_cookie_test PRIVATE langao_core)
+  add_test(NAME auth_cookie COMMAND langao_auth_cookie_test)
 endif()

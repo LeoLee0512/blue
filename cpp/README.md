@@ -40,10 +40,12 @@ export LANGAO_AUTH_SECRET='至少三十二个字符的随机串________'
 
 | 阶段 | 状态 |
 | --- | --- |
-| P0 骨架 | 本目录 |
-| P1 鉴权 + 稿库 CRUD | 待做 |
+| P0 骨架 | 完成 |
+| P1 鉴权 + 稿库 CRUD | 进行中（核心 REST 已通） |
 | P2 Agent 工具循环 | 待做 |
 | P3 书桌 UI 对齐 | 待做 |
 | P4 切流 | 待做 |
+
+修改日志：[`../docs/CHANGELOG_CPP.md`](../docs/CHANGELOG_CPP.md)
 
 现有 Node/TS 应用保留在仓库根目录，作为行为对照，不会在本阶段删除。

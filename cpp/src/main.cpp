@@ -1,5 +1,7 @@
 #include <cstdlib>
 #include <iostream>
+#include <string>
+#include <unordered_set>
 
 #include "langao/auth.hpp"
 #include "langao/config.hpp"
@@ -9,38 +11,79 @@
 #include "langao/store.hpp"
 #include "langao/whitelist.hpp"
 
+namespace {
+
+bool is_production() {
+  if (const char* env = std::getenv("LANGAO_ENV"); env && std::string(env) == "production") return true;
+  if (const char* node = std::getenv("NODE_ENV"); node && std::string(node) == "production") return true;
+  return false;
+}
+
+void assert_production_secrets(const langao::Config& cfg) {
+  if (!is_production()) return;
+  static const std::unordered_set<std::string> placeholders = {
+      "dev-auth-secret-change-me",
+      "dev-key-encryption-secret-change-me-32b",
+      "replace-with-a-long-random-string",
+      "replace-with-a-different-long-random-string",
+  };
+  if (cfg.database_url.empty()) {
+    throw std::runtime_error("[langao] 生产环境缺少 DATABASE_URL");
+  }
+  if (cfg.auth_secret.size() < 32 || placeholders.count(cfg.auth_secret)) {
+    throw std::runtime_error("[langao] 生产环境 AUTH 密钥太弱或仍是占位符");
+  }
+  if (cfg.key_encryption_secret.size() < 32 || placeholders.count(cfg.key_encryption_secret)) {
+    throw std::runtime_error("[langao] 生产环境 KEY_ENCRYPTION_SECRET 太弱或仍是占位符");
+  }
+}
+
+}  // namespace
+
 int main() {
   using namespace langao;
 
-  const Config cfg = load_config_from_env();
-  Database db(cfg.database_url);
+  try {
+    const Config cfg = load_config_from_env();
+    assert_production_secrets(cfg);
 
-  if (!cfg.database_url.empty() && !db.connected()) {
-    std::cerr << "database connect failed: " << db.last_error() << '\n';
-    // Continue for P0 static/health smoke without DB.
-  } else if (db.connected()) {
-    const auto schema = cfg.sql_root + "/0001_schema.sql";
-    if (!db.exec_file(schema)) {
-      std::cerr << "schema apply warning: " << db.last_error() << '\n';
+    Database db(cfg.database_url);
+
+    if (!cfg.database_url.empty() && !db.connected()) {
+      std::cerr << "database connect failed: " << db.last_error() << '\n';
+      if (is_production() || cfg.auth_enabled) return EXIT_FAILURE;
+    } else if (db.connected()) {
+      const auto schema = cfg.sql_root + "/0001_schema.sql";
+      if (!db.exec_file(schema)) {
+        std::cerr << "schema apply failed: " << db.last_error() << '\n';
+        if (is_production() || cfg.auth_enabled) return EXIT_FAILURE;
+      }
+    } else {
+      std::cerr << "DATABASE_URL unset — running without persistence\n";
+      if (cfg.auth_enabled) {
+        std::cerr << "auth enabled but no database; refusing start\n";
+        return EXIT_FAILURE;
+      }
     }
-  } else {
-    std::cerr << "DATABASE_URL unset — running without persistence (P0 shell)\n";
-  }
 
-  SecretBoxConfig secrets{
-      .encryption_secret = cfg.key_encryption_secret,
-      .legacy_secret = cfg.key_encryption_legacy_secret,
-      .auth_secret = cfg.auth_secret,
-  };
+    SecretBoxConfig secrets{
+        .encryption_secret = cfg.key_encryption_secret,
+        .legacy_secret = cfg.key_encryption_legacy_secret,
+        .auth_secret = cfg.auth_secret,
+    };
 
-  Store store(db, secrets);
-  AuthService auth(db, cfg);
-  Engine engine(db, secrets);
-  HttpServer server(cfg, db, store, auth, engine);
+    Store store(db, secrets);
+    AuthService auth(db, cfg);
+    Engine engine(db, secrets);
+    HttpServer server(cfg, db, store, auth, engine);
 
-  std::cout << "models whitelisted: " << listed_model_count() << '\n';
-  if (!server.listen()) {
-    std::cerr << "failed to bind " << cfg.host << ':' << cfg.port << '\n';
+    std::cout << "models whitelisted: " << listed_model_count() << '\n';
+    if (!server.listen()) {
+      std::cerr << "failed to bind " << cfg.host << ':' << cfg.port << '\n';
+      return EXIT_FAILURE;
+    }
+  } catch (const std::exception& ex) {
+    std::cerr << ex.what() << '\n';
     return EXIT_FAILURE;
   }
   return EXIT_SUCCESS;
