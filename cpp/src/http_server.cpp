@@ -235,7 +235,23 @@ bool HttpServer::listen() {
   });
 
   svr.Get(R"(/assets/(.*))", [web_root](const httplib::Request& req, httplib::Response& res) {
-    const std::filesystem::path file = web_root / "assets" / req.matches[1].str();
+    const std::filesystem::path assets_root = (web_root / "assets").lexically_normal();
+    const std::filesystem::path relative = std::filesystem::path(req.matches[1].str()).lexically_normal();
+    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..") {
+      res.status = 404;
+      return;
+    }
+    const std::filesystem::path file = (assets_root / relative).lexically_normal();
+    const auto file_str = file.generic_string();
+    const auto root_str = assets_root.generic_string();
+    if (file_str != root_str && !file_str.starts_with(root_str + "/")) {
+      res.status = 404;
+      return;
+    }
+    if (!std::filesystem::is_regular_file(file)) {
+      res.status = 404;
+      return;
+    }
     const auto body = read_file(file);
     if (body.empty()) {
       res.status = 404;

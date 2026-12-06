@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
@@ -22,7 +23,10 @@ int main() {
   const std::string sealed = seal_secret("sk-test-key", "user-1", cfg);
   expect(is_sealed(sealed), "sealed prefix");
   expect(sealed.starts_with("enc:v2:"), "v2 prefix");
+  // Node format: enc:v2:<b64url>:<b64url>:<b64url>
+  expect(std::count(sealed.begin(), sealed.end(), ':') == 4, "three colon-separated fields after prefix");
   expect(open_secret(sealed, "user-1", cfg) == "sk-test-key", "roundtrip");
+  expect(seal_secret("", "user-1", cfg).empty(), "empty plain stays empty");
 
   try {
     open_secret(sealed, "user-2", cfg);

@@ -68,4 +68,8 @@ if(LANGAO_BUILD_TESTS)
   add_executable(langao_secret_box_test tests/secret_box_test.cpp)
   target_link_libraries(langao_secret_box_test PRIVATE langao_core)
   add_test(NAME secret_box COMMAND langao_secret_box_test)
+
+  add_executable(langao_utf8_test tests/utf8_test.cpp)
+  target_link_libraries(langao_utf8_test PRIVATE langao_core)
+  add_test(NAME utf8 COMMAND langao_utf8_test)
 endif()

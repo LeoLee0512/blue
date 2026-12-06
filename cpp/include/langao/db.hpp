@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -21,14 +22,14 @@ class Database {
   /** Run a SQL file (multiple statements). Returns false on failure. */
   bool exec_file(std::string_view path);
 
-  /** Simple exec without result rows. */
+  /** Simple exec without result rows. Serialized on the shared PGconn. */
   bool exec(std::string_view sql);
 
   struct Row {
     std::vector<std::string> cols;
   };
 
-  /** Parameterized query with $1..$n placeholders. Empty params allowed. */
+  /** Parameterized query with $1..$n placeholders. Serialized on the shared PGconn. */
   std::vector<Row> query(std::string_view sql, const std::vector<std::string>& params = {});
 
  private:

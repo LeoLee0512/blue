@@ -7,6 +7,7 @@
 #include <openssl/rand.h>
 
 #include "langao/catalog.hpp"
+#include "langao/utf8.hpp"
 #include "langao/whitelist.hpp"
 
 namespace langao {
@@ -261,9 +262,9 @@ Novel Store::create_novel(std::string_view user_id, std::string_view title, std:
   ensure_account(user_id);
   Novel novel;
   novel.id = nid("n");
-  novel.title = std::string(title).substr(0, 120);
-  novel.genre = std::string(genre).substr(0, 40);
-  novel.logline = std::string(logline).substr(0, 400);
+  novel.title = utf8_clip(title, 120);
+  novel.genre = utf8_clip(genre, 40);
+  novel.logline = utf8_clip(logline, 400);
   novel.updated_at = "now";
 
   if (db_.connected()) {
