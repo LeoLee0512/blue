@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
+import { createFileRoute, Link, Navigate, useRouterState } from "@tanstack/react-router";
 import { authClient, authEnabled } from "@/lib/auth/client";
 import { explainAuthError } from "@/lib/auth/login-error";
 import { SIGNUP_CONFIRMATION_ERROR } from "@/lib/auth/signup-confirmation";
@@ -9,6 +9,15 @@ import { Button, fieldClass } from "@/components/ui";
 export const Route = createFileRoute("/login")({ component: Login });
 
 const PREVIEW_BEARER_KEY = "grok-auth.bearer-token";
+
+function resetTokenFrom(search: unknown): string {
+  if (typeof search === "string") return new URLSearchParams(search).get("token") ?? "";
+  if (search && typeof search === "object" && "token" in search) {
+    const token = (search as { token?: unknown }).token;
+    return typeof token === "string" ? token : "";
+  }
+  return "";
+}
 
 function rememberSession(token: string | null | undefined) {
   if (!token) return;
@@ -21,9 +30,8 @@ function rememberSession(token: string | null | undefined) {
 
 function Login() {
   const { user, isPending } = useCurrentUserState();
-  // 2026-10-30 Sam：新增「忘记密码」「重置密码」两种模式；邮件里的重置链接带 ?token=
-  const resetToken =
-    typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("token");
+  // 重置链接的 token 走路由地址，服务端和浏览器第一帧读到同一份，避免先画出登录表单。
+  const resetToken = useRouterState({ select: (state) => resetTokenFrom(state.location.search) });
   const [mode, setMode] = useState<"in" | "up" | "forgot" | "reset">(resetToken ? "reset" : "in");
   const [notice, setNotice] = useState("");
   const [name, setName] = useState("");
@@ -129,6 +137,8 @@ function Login() {
             <p className="mt-3 font-serif text-sm leading-relaxed text-mist">把那句话放在桌上。</p>
           </div>
           <div>
+            {mode === "reset" ? <p className="mb-4 font-serif text-2xl text-ink">设置新密码</p> : null}
+            {mode === "forgot" ? <p className="mb-4 font-serif text-2xl text-ink">重置密码</p> : null}
             <div className="mb-6 flex gap-6">
               <button
                 type="button"

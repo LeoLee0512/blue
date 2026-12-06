@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>蓝稿</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <div class="atmosphere" aria-hidden="true"></div>
+    <main class="shell">
+      <header class="brand-block">
+        <p class="brand">蓝稿</p>
+        <p class="tag">C/C++ 全栈重写 · 习作免费，一杯与长夜收费</p>
+      </header>
+      <section class="panel">
+        <h1>写作台底座已换轨</h1>
+        <p class="lede">
+          本页由原生服务托管。章节按持久链表留版本，回退只追加不删历史；写下一章前会报告近名和断线。
+          流式写作走 <code>POST /api/v1/novels/:id/agent/stream</code>，落库只发生在提交。Node/TS 书桌仍作行为对照。
+        </p>
+        <div id="offers" class="offers" aria-live="polite">价目加载中…</div>
+        <div class="actions">
+          <button id="healthBtn" type="button">检查服务</button>
+          <button id="metaBtn" type="button">查看契约</button>
+          <button id="offersBtn" type="button">刷新价目</button>
+        </div>
+        <pre id="out" class="out" hidden></pre>
+      </section>
+      <nav class="panes" aria-label="窗格规划">
+        <span>书库</span><span>工作室</span><span>大纲</span><span>正文</span><span>诗</span
+        ><span>笔记</span><span>技能</span><span>插件</span><span>连接</span><span>用量</span
+        ><span>蓝稿</span>
+      </nav>
+    </main>
+    <script src="/assets/app.js"></script>
+  </body>
+</html>

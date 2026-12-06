@@ -92,8 +92,8 @@ export function AgentPane() {
       const title = file.name.replace(/\.(txt|md|markdown)$/i, "") || "未命名";
       await desk.learnText({ kind, title, body: text, via: "file" });
       setTab("talk");
-    } catch {
-      setFileError("没有读到文件");
+    } catch (err) {
+      setFileError(err instanceof Error && err.message ? err.message : "没有读到文件");
     }
   }
 
@@ -115,7 +115,7 @@ export function AgentPane() {
             <PenLine className="size-4 text-mist" strokeWidth={1.75} />
             <h2 className="font-serif text-lg">蓝稿</h2>
           </div>
-          {account?.settings.model ? <p className="text-sm text-faint">{account.settings.model}</p> : null}
+          {account?.settings.model ? <p className="min-w-0 truncate text-sm text-faint">{account.settings.model}</p> : null}
         </div>
         <div className="mt-3 flex gap-1 overflow-x-auto">
           {TABS.map((item) => (

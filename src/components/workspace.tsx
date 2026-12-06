@@ -632,8 +632,8 @@ export function Workspace() {
           <main className={cn("flex min-h-0 flex-col overflow-y-auto lg:col-span-5", pane === "agent" && "hidden lg:block")}>
             <Center />
           </main>
-          <aside className={cn("min-h-0 border-line lg:col-span-4 lg:flex lg:border-l", pane === "agent" ? "flex" : "hidden")}>
-            <div className="min-h-0 w-full">
+          <aside className={cn("h-full min-h-0 flex-col border-line lg:col-span-4 lg:flex lg:border-l", pane === "agent" ? "flex" : "hidden")}>
+            <div className="flex h-full min-h-0 w-full flex-col">
               <AgentPane />
             </div>
           </aside>

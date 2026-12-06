@@ -6,6 +6,8 @@ dist/
 publish/
 coverage/
 compliance/
+cpp/build/
+compile_commands.json
 *.pem
 *.key
 *.bak
