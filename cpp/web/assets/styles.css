@@ -64,8 +64,8 @@ body {
 }
 
 .panel {
-  max-width: 36rem;
-  align-self: end;
+  max-width: 40rem;
+  align-self: start;
 }
 
 .panel h1 {
@@ -96,20 +96,25 @@ body {
   gap: 0.75rem;
 }
 
-button {
+.actions button {
   appearance: none;
   border: 1px solid var(--ink);
-  background: var(--ink);
-  color: #f4f7fb;
+  background: transparent;
+  color: var(--ink);
   padding: 0.7rem 1.1rem;
   font: inherit;
   cursor: pointer;
   transition: transform 160ms ease, background 160ms ease;
 }
 
-button:nth-child(2) {
-  background: transparent;
-  color: var(--ink);
+.actions button:first-child {
+  background: var(--ink);
+  color: #f4f7fb;
+}
+
+.actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
 
 button:hover {
@@ -120,14 +125,21 @@ button:active {
   transform: translateY(0);
 }
 
+.lede code {
+  overflow-wrap: anywhere;
+}
+
 .out {
   margin-top: 1rem;
+  max-height: 16rem;
   padding: 0.9rem 1rem;
   border: 1px solid var(--line);
   background: rgba(244, 247, 251, 0.72);
   overflow: auto;
   font-size: 0.85rem;
   line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .panes {
