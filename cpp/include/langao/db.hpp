@@ -1,0 +1,39 @@
+#pragma once
+
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace langao {
+
+class Database {
+ public:
+  explicit Database(std::string connection_uri);
+  ~Database();
+
+  Database(const Database&) = delete;
+  Database& operator=(const Database&) = delete;
+
+  bool connected() const;
+  std::string last_error() const;
+
+  /** Run a SQL file (multiple statements). Returns false on failure. */
+  bool exec_file(std::string_view path);
+
+  /** Simple exec without result rows. */
+  bool exec(std::string_view sql);
+
+  struct Row {
+    std::vector<std::string> cols;
+  };
+
+  /** Parameterized query with $1..$n placeholders. Empty params allowed. */
+  std::vector<Row> query(std::string_view sql, const std::vector<std::string>& params = {});
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace langao
