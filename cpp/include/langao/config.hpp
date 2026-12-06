@@ -21,6 +21,7 @@ struct Config {
   std::string web_root{"web"};
   std::string sql_root{"sql"};
   bool auth_enabled{true};
+  std::string billing_secret;
 };
 
 /** Load from process environment; missing secrets keep placeholders for local smoke. */

@@ -14,6 +14,7 @@ find_package(PostgreSQL REQUIRED)
 find_package(nlohmann_json 3.11 REQUIRED)
 
 add_library(langao_core
+  src/billing.cpp
   src/config.cpp
   src/whitelist.cpp
   src/catalog.cpp
@@ -82,6 +83,10 @@ if(LANGAO_BUILD_TESTS)
   add_executable(langao_graph_test tests/graph_test.cpp)
   target_link_libraries(langao_graph_test PRIVATE langao_core)
   add_test(NAME graph COMMAND langao_graph_test)
+
+  add_executable(langao_billing_test tests/billing_test.cpp)
+  target_link_libraries(langao_billing_test PRIVATE langao_core)
+  add_test(NAME billing COMMAND langao_billing_test)
 
   add_executable(langao_include_graph_test tests/include_graph_test.cpp)
   target_link_libraries(langao_include_graph_test PRIVATE langao_core)

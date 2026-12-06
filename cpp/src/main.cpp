@@ -29,6 +29,7 @@ void assert_production_secrets(const langao::Config& cfg) {
       "dev-key-encryption-secret-change-me-32b",
       "replace-with-a-long-random-string",
       "replace-with-a-different-long-random-string",
+      "dev-billing-secret-change-me",
   };
   if (cfg.database_url.empty()) {
     throw std::runtime_error("[langao] 生产环境缺少 DATABASE_URL");
@@ -38,6 +39,10 @@ void assert_production_secrets(const langao::Config& cfg) {
   }
   if (cfg.key_encryption_secret.size() < 32 || placeholders.count(cfg.key_encryption_secret)) {
     throw std::runtime_error("[langao] 生产环境 KEY_ENCRYPTION_SECRET 太弱或仍是占位符");
+  }
+  if (!cfg.billing_secret.empty() &&
+      (cfg.billing_secret.size() < 32 || placeholders.count(cfg.billing_secret))) {
+    throw std::runtime_error("[langao] 生产环境 LANGAO_BILLING_SECRET 太弱或仍是占位符");
   }
 }
 

@@ -11,7 +11,7 @@
     <main class="shell">
       <header class="brand-block">
         <p class="brand">蓝稿</p>
-        <p class="tag">C/C++ 全栈重写 · 版本链、写前检查、流式写作</p>
+        <p class="tag">C/C++ 全栈重写 · 习作免费，一杯与长夜收费</p>
       </header>
       <section class="panel">
         <h1>写作台底座已换轨</h1>
@@ -19,9 +19,11 @@
           本页由原生服务托管。章节按持久链表留版本，回退只追加不删历史；写下一章前会报告近名和断线。
           流式写作走 <code>POST /api/v1/novels/:id/agent/stream</code>，落库只发生在提交。Node/TS 书桌仍作行为对照。
         </p>
+        <div id="offers" class="offers" aria-live="polite">价目加载中…</div>
         <div class="actions">
           <button id="healthBtn" type="button">检查服务</button>
           <button id="metaBtn" type="button">查看契约</button>
+          <button id="offersBtn" type="button">刷新价目</button>
         </div>
         <pre id="out" class="out" hidden></pre>
       </section>

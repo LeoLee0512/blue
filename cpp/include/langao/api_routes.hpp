@@ -36,4 +36,10 @@ inline constexpr std::string_view kDeleteCharacter = "DELETE /api/v1/novels/:id/
 inline constexpr std::string_view kAgent = "POST /api/v1/novels/:id/agent";
 inline constexpr std::string_view kAgentStream = "POST /api/v1/novels/:id/agent/stream";
 
+inline constexpr std::string_view kOffers = "GET /api/v1/billing/offers";
+inline constexpr std::string_view kSeat = "GET /api/v1/billing/seat";
+inline constexpr std::string_view kOpenOrder = "POST /api/v1/billing/orders";
+inline constexpr std::string_view kVoidOrder = "POST /api/v1/billing/orders/:id/void";
+inline constexpr std::string_view kConfirmOrder = "POST /api/v1/billing/orders/:id/confirm";
+
 }  // namespace langao::routes

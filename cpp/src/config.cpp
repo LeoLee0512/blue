@@ -51,6 +51,7 @@ Config load_config_from_env() {
   cfg.web_root = env_or("LANGAO_WEB_ROOT", "web");
   cfg.sql_root = env_or("LANGAO_SQL_ROOT", "sql");
   cfg.auth_enabled = env_bool("VITE_AUTH_ENABLED", env_bool("LANGAO_AUTH_ENABLED", true));
+  cfg.billing_secret = env_or("LANGAO_BILLING_SECRET", "");
   return cfg;
 }
 

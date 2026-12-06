@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -135,9 +136,18 @@ struct Leaf {
   std::string updated_at;
 };
 
+struct Seat {
+  std::string id{"free"};
+  std::int64_t until_unix{0};
+  int novel_limit{1};  // negative means no cap
+  bool learn{false};
+  bool repeat_review{false};
+};
+
 struct AccountSnapshot {
   std::vector<Novel> novels;
   Settings settings;
+  Seat seat;
   VoiceDocs voice;
   std::vector<SourceNote> sources;
   std::vector<UsageDay> usage;

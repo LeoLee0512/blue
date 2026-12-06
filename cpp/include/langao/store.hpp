@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "langao/billing.hpp"
 #include "langao/db.hpp"
 #include "langao/graph.hpp"
 #include "langao/secret_box.hpp"
@@ -78,6 +79,19 @@ struct ModelDoor {
   std::string model;
 };
 
+struct OrderView {
+  std::string id;
+  std::string sku;
+  int amount_fen{0};
+  std::string state;
+  std::int64_t seat_until{0};
+};
+
+struct ConfirmOutcome {
+  bool replay{false};
+  Seat seat;
+};
+
 struct CharacterInput {
   std::string novel_id;
   std::optional<std::string> id;
@@ -96,6 +110,11 @@ class Store {
 
   Novel create_novel(std::string_view user_id, std::string_view title, std::string_view genre,
                      std::string_view logline);
+
+  Seat read_seat(std::string_view user_id);
+  OrderView open_billing_order(std::string_view user_id, std::string_view sku);
+  bool void_billing_order(std::string_view user_id, std::string_view order_id);
+  ConfirmOutcome confirm_billing_order(std::string_view order_id);
   std::optional<Novel> update_novel(std::string_view user_id, const NovelUpdate& input);
   bool delete_novel(std::string_view user_id, std::string_view novel_id);
 

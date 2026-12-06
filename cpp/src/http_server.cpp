@@ -1,5 +1,6 @@
 #include "langao/http_server.hpp"
 
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -13,6 +14,7 @@
 
 #include "langao/agent_stream.hpp"
 #include "langao/api_routes.hpp"
+#include "langao/billing.hpp"
 #include "langao/catalog.hpp"
 #include "langao/errors.hpp"
 #include "langao/whitelist.hpp"
@@ -82,6 +84,12 @@ json account_json(const AccountSnapshot& account) {
         {{"day", u.day}, {"tokens", u.tokens}, {"userChars", u.user_chars}, {"aiChars", u.ai_chars}});
   }
   return {{"novels", novels},
+          {"seat",
+           {{"id", account.seat.id},
+            {"untilUnix", account.seat.until_unix},
+            {"novelLimit", account.seat.novel_limit},
+            {"learn", account.seat.learn},
+            {"repeatReview", account.seat.repeat_review}}},
           {"settings", settings_json(account.settings)},
           {"voice",
            {{"portrait", account.voice.portrait},
@@ -150,6 +158,38 @@ std::optional<std::string> json_string(const json& input, const char* key) {
   return input[key].get<std::string>();
 }
 
+std::string header_value(const httplib::Request& req, std::string_view name) {
+  for (const auto& [key, value] : req.headers) {
+    if (key.size() != name.size()) continue;
+    bool same = true;
+    for (std::size_t i = 0; i < key.size(); ++i) {
+      if (std::tolower(static_cast<unsigned char>(key[i])) !=
+          std::tolower(static_cast<unsigned char>(name[i]))) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return value;
+  }
+  return {};
+}
+
+json offer_json(const Offer& offer) {
+  return {{"sku", offer.sku},
+          {"title", offer.title},
+          {"detail", offer.detail},
+          {"amountFen", offer.amount_fen},
+          {"days", offer.days}};
+}
+
+json seat_json(const Seat& seat) {
+  return {{"id", seat.id},
+          {"untilUnix", seat.until_unix},
+          {"novelLimit", seat.novel_limit},
+          {"learn", seat.learn},
+          {"repeatReview", seat.repeat_review}};
+}
+
 json parse_body(const httplib::Request& req, bool& ok) {
   ok = true;
   if (req.body.empty()) return json::object();
@@ -197,7 +237,9 @@ bool HttpServer::listen() {
                  {"families", json::array()},
                  {"modelCount", listed_model_count()},
                  {"systemPromptBytes", stable_system_prompt().size()},
-                 {"deleteAccountConfirm", kDeleteAccountConfirm}};
+                 {"deleteAccountConfirm", kDeleteAccountConfirm},
+                 {"offers", json::array()}};
+    for (const auto& offer : offers()) body["offers"].push_back(offer_json(offer));
     for (const auto& s : skills()) {
       body["skills"].push_back({{"id", s.id}, {"name", s.name}, {"blurb", s.blurb}});
     }
@@ -209,6 +251,83 @@ bool HttpServer::listen() {
     }
     set_json(res, 200, body);
   });
+
+  svr.Get("/api/v1/billing/offers", [](const httplib::Request&, httplib::Response& res) {
+    json rows = json::array();
+    for (const auto& offer : offers()) rows.push_back(offer_json(offer));
+    set_json(res, 200, {{"ok", true}, {"currency", "CNY"}, {"offers", rows}});
+  });
+
+  svr.Get("/api/v1/billing/seat", [this](const httplib::Request& req, httplib::Response& res) {
+    SessionUser user;
+    if (!require_user(req, auth_, cfg_, user)) return set_json(res, 401, {{"ok", false}, {"error", "未登录"}});
+    try {
+      set_json(res, 200, {{"ok", true}, {"seat", seat_json(store_.read_seat(user.id))}});
+    } catch (const AppError& err) {
+      handle_app_error(res, err);
+    }
+  });
+
+  svr.Post("/api/v1/billing/orders", [this](const httplib::Request& req, httplib::Response& res) {
+    SessionUser user;
+    if (!require_user(req, auth_, cfg_, user)) return set_json(res, 401, {{"ok", false}, {"error", "未登录"}});
+    if (cfg_.auth_enabled && !db_.connected()) {
+      return set_json(res, 503, {{"ok", false}, {"error", "数据库未连接"}});
+    }
+    bool ok = false;
+    const auto input = parse_body(req, ok);
+    if (!ok) return set_json(res, 400, {{"ok", false}, {"error", "无效 JSON"}});
+    try {
+      const auto sku = json_string(input, "sku");
+      if (!sku) return set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
+      const auto order = store_.open_billing_order(user.id, *sku);
+      set_json(res, 200,
+               {{"ok", true},
+                {"order",
+                 {{"id", order.id},
+                  {"sku", order.sku},
+                  {"amountFen", order.amount_fen},
+                  {"state", order.state},
+                  {"payNote", "把这笔钱付给蓝稿之后，由收款方结账。浏览器不能把自己标成已付款。"}}}});
+    } catch (const AppError& err) {
+      handle_app_error(res, err);
+    } catch (const json::exception&) {
+      set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
+    }
+  });
+
+  svr.Post(R"(/api/v1/billing/orders/([^/]+)/void)",
+           [this](const httplib::Request& req, httplib::Response& res) {
+             SessionUser user;
+             if (!require_user(req, auth_, cfg_, user)) {
+               return set_json(res, 401, {{"ok", false}, {"error", "未登录"}});
+             }
+             if (cfg_.auth_enabled && !db_.connected()) {
+               return set_json(res, 503, {{"ok", false}, {"error", "数据库未连接"}});
+             }
+             try {
+               if (!store_.void_billing_order(user.id, req.matches[1].str())) {
+                 return set_json(res, 404, {{"ok", false}, {"error", "找不到这张未结的单"}});
+               }
+               set_json(res, 200, {{"ok", true}});
+             } catch (const AppError& err) {
+               handle_app_error(res, err);
+             }
+           });
+
+  svr.Post(R"(/api/v1/billing/orders/([^/]+)/confirm)",
+           [this](const httplib::Request& req, httplib::Response& res) {
+             if (!billing_secret_matches(header_value(req, "x-langao-billing"), cfg_.billing_secret)) {
+               return set_json(res, 401, {{"ok", false}, {"error", "不能结账"}});
+             }
+             try {
+               const auto outcome = store_.confirm_billing_order(req.matches[1].str());
+               set_json(res, 200,
+                        {{"ok", true}, {"replay", outcome.replay}, {"seat", seat_json(outcome.seat)}});
+             } catch (const AppError& err) {
+               handle_app_error(res, err);
+             }
+           });
 
   svr.Post("/api/v1/auth/register", [this](const httplib::Request& req, httplib::Response& res) {
     bool ok = false;

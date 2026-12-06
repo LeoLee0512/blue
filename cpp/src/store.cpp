@@ -8,6 +8,7 @@
 
 #include <openssl/rand.h>
 
+#include "langao/billing.hpp"
 #include "langao/catalog.hpp"
 #include "langao/errors.hpp"
 #include "langao/graph.hpp"
@@ -251,7 +252,8 @@ AccountSnapshot Store::read_account(std::string_view user_id) {
 
   auto profiles = db_.query(
       "select provider, base_url, model, api_key, skills, plugins, wild, web_on, thinking, "
-      "context_used from profiles where user_id = $1 limit 1",
+      "context_used, plan, coalesce(extract(epoch from plan_until)::bigint::text, ''), "
+      "extract(epoch from now())::bigint::text from profiles where user_id = $1 limit 1",
       {uid});
   if (!profiles.empty() && profiles[0].cols.size() >= 10) {
     const auto& c = profiles[0].cols;
@@ -267,6 +269,18 @@ AccountSnapshot Store::read_account(std::string_view user_id) {
     try {
       snap.settings.context_used = std::stoi(c[9]);
     } catch (...) {
+    }
+    if (c.size() >= 13) {
+      std::int64_t until = 0;
+      std::int64_t now = 0;
+      try {
+        if (!c[11].empty()) until = std::stoll(c[11]);
+        if (!c[12].empty()) now = std::stoll(c[12]);
+      } catch (...) {
+        until = 0;
+        now = 0;
+      }
+      snap.seat = effective_seat(c[10], until, now);
     }
     snap.settings.connection =
         resolve_connection(snap.settings.base_url, snap.settings.model, snap.settings.has_key);
@@ -351,10 +365,47 @@ std::optional<NovelDetail> Store::read_detail(std::string_view user_id, std::str
   return detail;
 }
 
+namespace {
+
+struct ClockSeat {
+  Seat seat;
+  std::int64_t now{0};
+};
+
+std::int64_t parse_i64(std::string_view text) {
+  if (text.empty()) return 0;
+  try {
+    return std::stoll(std::string(text));
+  } catch (...) {
+    return 0;
+  }
+}
+
+ClockSeat load_clock_seat(Database& db, const std::string& user_id) {
+  ClockSeat clock;
+  auto now_rows = db.query("select extract(epoch from now())::bigint::text");
+  if (!db.last_ok()) throw AppError("没有写入");
+  if (!now_rows.empty() && !now_rows[0].cols.empty()) clock.now = parse_i64(now_rows[0].cols[0]);
+  auto rows = db.query(
+      "select plan, coalesce(extract(epoch from plan_until)::bigint::text, '') "
+      "from profiles where user_id = $1",
+      {user_id});
+  if (!db.last_ok()) throw AppError("没有写入");
+  std::string plan = "free";
+  std::int64_t until = 0;
+  if (!rows.empty() && rows[0].cols.size() >= 2) {
+    plan = rows[0].cols[0];
+    until = parse_i64(rows[0].cols[1]);
+  }
+  clock.seat = effective_seat(plan, until, clock.now);
+  return clock;
+}
+
+}  // namespace
+
 Novel Store::create_novel(std::string_view user_id, std::string_view title, std::string_view genre,
                           std::string_view logline) {
   ensure_account(user_id);
-  // FREE_FOR_ALL currently forces plan=night in Node; do not enforce free seat limit here.
   const std::string clipped_title = clip_text(title, 80);
   if (clipped_title.empty()) throw AppError("请写一个书名");
   const std::string g = known_genre(genre) ? std::string(genre) : genres().front();
@@ -369,13 +420,29 @@ Novel Store::create_novel(std::string_view user_id, std::string_view title, std:
     novel.updated_at = "";
     return novel;
   }
-  auto rows = db_.query(
-      "insert into novels (id, user_id, title, genre, logline) values ($1, $2, $3, $4, $5) "
-      "returning id, title, genre, logline, premise, style_notes, so_far, ledger, commentary, "
-      "updated_at::text",
-      {novel.id, std::string(user_id), novel.title, novel.genre, novel.logline});
-  if (rows.empty()) throw AppError(db_.last_ok() ? "创建作品失败" : "没有写入");
-  return map_novel_row(rows[0]);
+  std::optional<Novel> saved;
+  const std::string uid{user_id};
+  const bool ok = db_.run_tx([&](Database&) {
+    db_.query("select user_id from profiles where user_id = $1 for update", {uid});
+    if (!db_.last_ok()) return false;
+    const ClockSeat clock = load_clock_seat(db_, uid);
+    auto count_rows = db_.query("select count(*)::bigint::text from novels where user_id = $1", {uid});
+    if (!db_.last_ok() || count_rows.empty() || count_rows[0].cols.empty()) return false;
+    const auto count = parse_i64(count_rows[0].cols[0]);
+    if (clock.seat.novel_limit >= 0 && count >= clock.seat.novel_limit) {
+      throw AppError("第二本书，要先坐下来。一杯咖啡，一个月。");
+    }
+    auto rows = db_.query(
+        "insert into novels (id, user_id, title, genre, logline) values ($1, $2, $3, $4, $5) "
+        "returning id, title, genre, logline, premise, style_notes, so_far, ledger, commentary, "
+        "updated_at::text",
+        {novel.id, uid, novel.title, novel.genre, novel.logline});
+    if (rows.empty()) return false;
+    saved = map_novel_row(rows[0]);
+    return true;
+  });
+  if (!ok || !saved) throw AppError("没有写入");
+  return *saved;
 }
 
 std::optional<Novel> Store::update_novel(std::string_view user_id, const NovelUpdate& input) {
@@ -933,6 +1000,124 @@ bool Store::commit_staged(std::string_view user_id, std::string_view novel_id, c
     touch_novel(uid, novel);
     return true;
   });
+}
+
+Seat Store::read_seat(std::string_view user_id) {
+  if (!db_.connected()) throw AppError("数据库未连接");
+  ensure_account(user_id);
+  return load_clock_seat(db_, std::string(user_id)).seat;
+}
+
+OrderView Store::open_billing_order(std::string_view user_id, std::string_view sku) {
+  const Offer* offer = find_offer(sku);
+  if (!offer) throw AppError("没有这个座位");
+  if (!db_.connected()) throw AppError("数据库未连接");
+  ensure_account(user_id);
+  OrderView opened;
+  bool duplicate = false;
+  const std::string uid{user_id};
+  const std::string id = nid("bill");
+  const bool ok = db_.run_tx([&](Database&) {
+    auto existing = db_.query(
+        "select id from billing_orders where user_id = $1 and state = 'open' limit 1", {uid});
+    if (!db_.last_ok()) return false;
+    if (!existing.empty()) {
+      duplicate = true;
+      return false;
+    }
+    auto rows = db_.query(
+        "insert into billing_orders (id, user_id, sku, amount_fen, state) "
+        "values ($1, $2, $3, $4, 'open') returning id, sku, amount_fen::text, state",
+        {id, uid, std::string(offer->sku), std::to_string(offer->amount_fen)});
+    if (rows.empty()) {
+      if (db_.last_error().find("billing_orders_one_open") != std::string::npos) duplicate = true;
+      return false;
+    }
+    if (rows[0].cols.size() < 4) return false;
+    opened.id = rows[0].cols[0];
+    opened.sku = rows[0].cols[1];
+    opened.amount_fen = static_cast<int>(parse_i64(rows[0].cols[2]));
+    opened.state = rows[0].cols[3];
+    return opened.amount_fen == offer->amount_fen;
+  });
+  if (duplicate) throw AppError("还有一张未结的单");
+  if (!ok || opened.id.empty()) throw AppError("没有写入");
+  return opened;
+}
+
+bool Store::void_billing_order(std::string_view user_id, std::string_view order_id) {
+  if (!db_.connected()) throw AppError("数据库未连接");
+  auto rows = db_.query(
+      "update billing_orders set state = 'void' where id = $1 and user_id = $2 and state = 'open' returning id",
+      {std::string(order_id), std::string(user_id)});
+  if (!db_.last_ok()) throw AppError("没有写入");
+  return !rows.empty();
+}
+
+ConfirmOutcome Store::confirm_billing_order(std::string_view order_id) {
+  if (!db_.connected()) throw AppError("数据库未连接");
+  ConfirmOutcome outcome;
+  bool reject = false;
+  std::string reject_msg;
+  const bool ok = db_.run_tx([&](Database&) {
+    auto rows = db_.query(
+        "select user_id, sku, state, amount_fen::text from billing_orders where id = $1 for update",
+        {std::string(order_id)});
+    if (!db_.last_ok()) return false;
+    if (rows.empty() || rows[0].cols.size() < 4) {
+      reject = true;
+      reject_msg = "找不到这张单";
+      return false;
+    }
+    const std::string user = rows[0].cols[0];
+    const std::string sku = rows[0].cols[1];
+    const auto effect = payment_effect(rows[0].cols[2]);
+    if (effect == PayEffect::Reject) {
+      reject = true;
+      reject_msg = "这张单已经作废";
+      return false;
+    }
+    if (effect == PayEffect::Replay) {
+      outcome.replay = true;
+      outcome.seat = load_clock_seat(db_, user).seat;
+      return true;
+    }
+    const Offer* offer = find_offer(sku);
+    const int amount = static_cast<int>(parse_i64(rows[0].cols[3]));
+    if (!offer || amount <= 0) {
+      reject = true;
+      reject_msg = "金额不对";
+      return false;
+    }
+    db_.query("select user_id from profiles where user_id = $1 for update", {user});
+    if (!db_.last_ok()) return false;
+    const ClockSeat clock = load_clock_seat(db_, user);
+    const Seat granted = grant_seat(clock.seat, sku, clock.now);
+    if (granted.id == clock.seat.id && granted.until_unix == clock.seat.until_unix) {
+      reject = true;
+      reject_msg = "没有这个座位";
+      return false;
+    }
+    auto profile = db_.query(
+        "update profiles set plan = $1, plan_until = to_timestamp($2::double precision) "
+        "where user_id = $3 returning user_id",
+        {granted.id, std::to_string(granted.until_unix), user});
+    if (profile.empty()) {
+      reject = true;
+      reject_msg = "没有这个座位";
+      return false;
+    }
+    auto marked = db_.query(
+        "update billing_orders set state = 'granted', granted_at = clock_timestamp(), "
+        "seat_until = to_timestamp($2::double precision) where id = $1 and state = 'open' returning id",
+        {std::string(order_id), std::to_string(granted.until_unix)});
+    if (marked.empty()) return false;
+    outcome.seat = granted;
+    return true;
+  });
+  if (reject) throw AppError(reject_msg.empty() ? "不能结账" : reject_msg);
+  if (!ok) throw AppError("没有写入");
+  return outcome;
 }
 
 }  // namespace langao

@@ -127,3 +127,42 @@ Clean → Configured → Compiling → Linked → Tested
 | ToolBound | NeedTool 成功次数 ≤ 3 |
 | CommitAfterText | 写库只在 Committing |
 | AcyclicBuild | `langao/` 头文件依赖无环 |
+| SeatOrder | 座位秩 free < cup < night；购买不降低秩 |
+| PayOnce | 订单 Open 结账恰好延长一次；Granted 再结账不延长；Void 不能结账 |
+| Fen | 金额是正整数分，不使用浮点 |
+
+## 7. 座位与订单
+
+墨点钱包和社区架不在这套模型里。收入是座位时长。推理费由用户自己的密钥支付，座位卖的是稿位和能力。
+
+秩 `free = 0 < cup = 1 < night = 2`。
+
+**有效座位。** 存储的座位是 cup 或 night，且 `until > now` 时，有效座位就是它。否则有效座位是 free。`until` 缺失或已到，一律按 free，不因为脏数据变成永久付费。
+
+**授予 `grant(current, sku, now)`。**
+
+- `current` 必须已经是有效座位。
+- `base = max(current.until, now)`。free 的 until 视为 0，所以 base 取 now。
+- 新秩 = max(当前秩, 商品秩)。一杯不会把长夜降级。
+- 新 until = base + 30 × 86400 秒。一个月在这里定义为 30 个整天，避免日历月的时区误差。
+
+**价目（分）。** 一杯 1800，长夜 6800。订单记下开单时的金额。结账使用订单上的金额，不回读后来的价目。
+
+**订单状态。**
+
+```
+Open → Granted
+Open → Void
+```
+
+Granted 与 Void 是终态。结账信号：
+
+| 当前 | 效果 |
+| --- | --- |
+| Open | 授予一次，变为 Granted |
+| Granted | 重放：返回当前座位，不改 until |
+| Void 或其它 | 拒绝 |
+
+同一用户至多一张 Open 单（部分唯一索引）。结账与授予在同一个数据库事务里，用行锁挡住并发的第二次结账。
+
+结账口令不在会话里。口令缺失、过短或不匹配时，结账拒绝，座位不变。

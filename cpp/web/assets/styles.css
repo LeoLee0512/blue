@@ -81,6 +81,15 @@ body {
   color: rgba(20, 32, 51, 0.78);
 }
 
+.offers {
+  margin: 0 0 1.25rem;
+  line-height: 1.6;
+}
+
+.offers p {
+  margin: 0.35rem 0;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
