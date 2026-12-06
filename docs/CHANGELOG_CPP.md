@@ -2,6 +2,113 @@
 
 时区：Asia/Shanghai。只记录 `cpp/` 与重写文档相关变更。
 
+形式约定在 [`CPP_THEORY.md`](CPP_THEORY.md)。下面的图和那份约定是同一套对象。
+
+## 2026-12-07 · 版本链、写前检查、流式提交
+
+约定先写进 `docs/CPP_THEORY.md`，再落到 `langao/graph.hpp`。稿库和 HTTP 只调用这些函数，不另写一套判定。
+
+### 改了什么
+
+- 章节版本表 `chapter_versions`（`seq` 单调）。保存章节时先按持久链表提交：正文和事实都没变就不新增节点；事实一旦非空，后面的版本沿用它。回退是再追加一个节点，旧节点不动。
+- 大纲改父之前用父指针走一遍，走到自己就拒绝。删除仍然拿后代闭包。
+- `POST /api/v1/novels/:id/continuity` 与保存章节的响应都返回近名和断线。检查不落库，也不判断「这句话和事实矛盾」。
+- `POST /api/v1/novels/:id/agent/stream` 按自动机推 SSE。Token 在 Streaming 发出。工具先暂存，只在 Committing 用一个事务写入章节版本、进度、账本、人物。失败则整单回滚。不跟随重定向，只允许 https。错误文本里若出现密钥会被抹掉。
+- 同步 `POST .../agent` 明确不落稿。
+- 启动时按文件名顺序执行 `cpp/sql/*.sql`。
+- 构建依赖图由 `include_graph` 测试检查无环。生命周期自动机：没编完单元就 Link，进入 Failed。
+
+### 版本链
+
+```mermaid
+graph LR
+  v4["v4 回退 · body 抄甲 · fact 仍是事实一"] --> v3["v3 丙 · fact 事实一"]
+  v3 --> v2["v2 乙 · fact 事实一"]
+  v2 --> v1["v1 甲 · fact 空"]
+```
+
+箭头是 parent 指针。v1 到 v3 是三次提交。v4 的 parent 是 v3，body 抄 v1。历史还能走到甲。
+
+### 大纲树
+
+边是子 → 父。改父合法当且仅当从新父走不到自己。
+
+```mermaid
+graph BT
+  b1["节拍"] --> c1["章"]
+  c1 --> v1["卷"]
+  v1 --> root["⊥"]
+```
+
+把卷的父改成节拍会闭合环，请求被拒绝。删「章」时，节拍和章一起离开，卷留下。
+
+### 连续性
+
+人物名和「未收的线」里的物件是顶点。章是一条路径，拟写正文是虚拟末章。近名是汉明距离 1，并且两个不同的字都不在常用字里。断线是物件最后一次出现之后隔了超过两章，只留间隔最大的一条。两种都报告。
+
+```mermaid
+graph LR
+  c0["日常 · 林挽 / 铜钥匙"] --> c1["裂口"]
+  c1 --> c2["深入"]
+  c2 --> c3["代价"]
+  name["人物 林晚"] -.-> c0
+  key["物件 铜钥匙"] -.-> c0
+```
+
+### Agent 自动机
+
+```mermaid
+stateDiagram-v2
+  [*] --> Idle
+  Idle --> Packed: Pack
+  Packed --> Streaming: OpenStream
+  Streaming --> Streaming: Token
+  Streaming --> ToolGate: NeedTool 且轮数小于 3
+  Streaming --> Streaming: 只聊且工具会改稿
+  ToolGate --> Streaming: ToolDone
+  Streaming --> Failed: 第 4 次 NeedTool
+  Streaming --> Committing: Stop
+  Committing --> Done: CommitOk
+  Committing --> Failed: CommitErr
+  Packed --> Failed: Fail
+  Streaming --> Failed: Fail
+```
+
+落库只画在 Committing。Token 不写库。
+
+### 构建依赖与生命周期
+
+`#include "langao/X.hpp"` 是一条依赖边。无环才有拓扑序。
+
+```mermaid
+graph TD
+  http["http_server.cpp"] --> stream["agent_stream.hpp"]
+  stream --> store["store.hpp"]
+  stream --> engine["engine.hpp"]
+  store --> graph["graph.hpp"]
+  store --> types["types.hpp"]
+  engine --> types
+```
+
+```mermaid
+stateDiagram-v2
+  [*] --> Clean
+  Clean --> Configured: Configure
+  Configured --> Compiling: StartCompile
+  Compiling --> Compiling: UnitDone
+  Compiling --> Linked: Link 且游标走完
+  Compiling --> Failed: Link 过早或 Fail
+  Linked --> Tested: Test
+```
+
+### 验证
+
+```bash
+cd cpp && cmake -S . -B build && cmake --build build -j && ctest --test-dir build --output-on-failure
+```
+
+`graph` 覆盖环、事实单调、回退追加、近名与断线同时出现、第四轮工具失败、只聊丢弃改稿、没编完就链接失败。`include_graph` 覆盖当前源码的头文件依赖无环。本环境没有 Postgres，版本表的 SQL 没有对真实库跑过。
+
 ## 2026-03-07 · 写入失败不再伪装成「找不到」
 
 - `query` 同时接受 `COMMAND_OK`（无 RETURNING 的 UPDATE）与 `TUPLES_OK`；失败记 `last_ok=false`

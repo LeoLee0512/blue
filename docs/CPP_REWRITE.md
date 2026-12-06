@@ -99,12 +99,12 @@ docs/CPP_REWRITE.md   # 本文
 | 阶段 | 目标 | 验收 |
 | --- | --- | --- |
 | **P0** | 可编译骨架、类型、白名单、密钥箱、合并 SQL、HTTP `/health`、静态首页 | 已完成 |
-| **P1** | Auth + 稿库 CRUD REST（注册登录会话、小说/大纲/章节/人物） | **进行中（本分支已落地核心路由）** |
-| **P2** | Agent / ping / learn / review / seed | 工具副作用对齐 TS |
+| **P1** | Auth + 稿库 CRUD REST（注册登录会话、小说/大纲/章节/人物） | 核心路由已落地 |
+| **P2** | 版本链、写前检查、流式 Agent（三轮、提交时落库） | 写作环已落地；ping / learn / review / seed 仍待做 |
 | **P3** | 书桌 11 窗格 UI 对齐 | 建书→大纲→写章→导出冒烟 |
 | **P4** | 切流；TS 只读或下线 | 生产 BYOK 只走 C++ |
 
-开发修改日志见 [`CHANGELOG_CPP.md`](CHANGELOG_CPP.md)；自查见 [`CPP_SELF_AUDIT.md`](CPP_SELF_AUDIT.md)。
+形式模型见 [`CPP_THEORY.md`](CPP_THEORY.md)。开发修改日志见 [`CHANGELOG_CPP.md`](CHANGELOG_CPP.md)；自查见 [`CPP_SELF_AUDIT.md`](CPP_SELF_AUDIT.md)。
 
 ## 7. API 面（目标 REST，与 server fn 一一对应）
 
@@ -118,7 +118,11 @@ docs/CPP_REWRITE.md   # 本文
 | GET | `/api/v1/novels/:id` | `loadNovel` |
 | PATCH | `/api/v1/novels/:id` | `updateNovel` |
 | DELETE | `/api/v1/novels/:id` | `removeNovel` |
-| POST | `/api/v1/novels/:id/agent` | `runAgent` |
+| POST | `/api/v1/novels/:id/agent` | 同步入口，不落稿 |
+| POST | `/api/v1/novels/:id/agent/stream` | 流式 Agent |
+| GET | `/api/v1/novels/:id/chapters/:chapterId/versions` | 版本链 |
+| POST | `/api/v1/novels/:id/chapters/:chapterId/restore` | 向前再写一版 |
+| POST | `/api/v1/novels/:id/continuity` | 写前检查 |
 | POST | `/api/v1/connection/ping` | `pingModel` |
 | … | （其余见 `cpp/include/langao/api_routes.hpp`） | |
 

@@ -26,10 +26,14 @@ inline constexpr std::string_view kApplyTemplate = "POST /api/v1/novels/:id/outl
 
 inline constexpr std::string_view kSaveChapter = "POST /api/v1/novels/:id/chapters";
 inline constexpr std::string_view kDeleteChapter = "DELETE /api/v1/novels/:id/chapters/:chapterId";
+inline constexpr std::string_view kListVersions = "GET /api/v1/novels/:id/chapters/:chapterId/versions";
+inline constexpr std::string_view kRestoreVersion = "POST /api/v1/novels/:id/chapters/:chapterId/restore";
+inline constexpr std::string_view kContinuity = "POST /api/v1/novels/:id/continuity";
 
 inline constexpr std::string_view kSaveCharacter = "POST /api/v1/novels/:id/characters";
 inline constexpr std::string_view kDeleteCharacter = "DELETE /api/v1/novels/:id/characters/:characterId";
 
 inline constexpr std::string_view kAgent = "POST /api/v1/novels/:id/agent";
+inline constexpr std::string_view kAgentStream = "POST /api/v1/novels/:id/agent/stream";
 
 }  // namespace langao::routes

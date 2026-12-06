@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -34,9 +35,17 @@ class Database {
   /** Parameterized query with $1..$n placeholders. Serialized on the shared PGconn. */
   std::vector<Row> query(std::string_view sql, const std::vector<std::string>& params = {});
 
+  /**
+   * Hold the connection lock across BEGIN/COMMIT.
+   * `fn` must use `tx_query` on this same Database, not `query` (that would deadlock).
+   */
+  bool run_tx(const std::function<bool(Database&)>& fn);
+  std::vector<Row> tx_query(std::string_view sql, const std::vector<std::string>& params = {});
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  std::vector<Row> query_unlocked(std::string_view sql, const std::vector<std::string>& params);
 };
 
 }  // namespace langao

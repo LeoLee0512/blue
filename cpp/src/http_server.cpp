@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <sstream>
 
@@ -10,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "langao/agent_stream.hpp"
 #include "langao/api_routes.hpp"
 #include "langao/catalog.hpp"
 #include "langao/errors.hpp"
@@ -184,7 +186,7 @@ bool HttpServer::listen() {
               {"runtime", "c++20"},
               {"db", db_.connected()},
               {"models", listed_model_count()},
-              {"phase", "P1"},
+              {"phase", "P2"},
               {"routesDoc", "langao/api_routes.hpp"}});
   });
 
@@ -459,8 +461,17 @@ bool HttpServer::listen() {
       ch.title = input.value("title", "");
       ch.body = input.value("body", "");
       if (auto node_id = json_string(input, "nodeId")) ch.node_id = *node_id;
+      if (auto fact = json_string(input, "fact")) ch.fact = *fact;
       auto saved = store_.save_chapter(user.id, ch);
       if (!saved) return set_json(res, 404, {{"ok", false}, {"error", "找不到这部作品"}});
+      json hits = json::array();
+      try {
+        for (const auto& hit : store_.check_continuity(user.id, ch.novel_id, "", "")) {
+          hits.push_back({{"kind", hit.kind}, {"detail", hit.detail}});
+        }
+      } catch (const AppError&) {
+        hits = json::array();
+      }
       set_json(res, 200,
                {{"ok", true},
                 {"chapter",
@@ -470,7 +481,8 @@ bool HttpServer::listen() {
                   {"body", saved->body},
                   {"fact", saved->fact},
                   {"sortOrder", saved->sort_order},
-                  {"updatedAt", saved->updated_at}}}});
+                  {"updatedAt", saved->updated_at}}},
+                {"continuity", hits}});
     } catch (const AppError& err) {
       handle_app_error(res, err);
     } catch (const json::exception&) {
@@ -548,6 +560,121 @@ bool HttpServer::listen() {
                  set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
                }
              });
+
+  svr.Get(R"(/api/v1/novels/([^/]+)/chapters/([^/]+)/versions)",
+          [this](const httplib::Request& req, httplib::Response& res) {
+            SessionUser user;
+            if (!require_user(req, auth_, cfg_, user)) return set_json(res, 401, {{"ok", false}, {"error", "未登录"}});
+            try {
+              auto versions = store_.list_versions(user.id, req.matches[1].str(), req.matches[2].str());
+              if (!versions) return set_json(res, 404, {{"ok", false}, {"error", "找不到这一章"}});
+              json rows = json::array();
+              for (const auto& version : *versions) {
+                rows.push_back({{"id", version.id},
+                                {"parentId", version.parent_id.empty() ? json(nullptr) : json(version.parent_id)},
+                                {"title", version.title},
+                                {"body", version.body},
+                                {"fact", version.fact},
+                                {"createdAt", version.created_at},
+                                {"head", version.head}});
+              }
+              set_json(res, 200, {{"ok", true}, {"versions", rows}});
+            } catch (const AppError& err) {
+              handle_app_error(res, err);
+            } catch (const json::exception&) {
+              set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
+            }
+          });
+
+  svr.Post(R"(/api/v1/novels/([^/]+)/chapters/([^/]+)/restore)",
+           [this, require_db_mutate](const httplib::Request& req, httplib::Response& res) {
+             SessionUser user;
+             if (!require_user(req, auth_, cfg_, user)) return set_json(res, 401, {{"ok", false}, {"error", "未登录"}});
+             if (!require_db_mutate(res)) return;
+             bool ok = false;
+             const auto input = parse_body(req, ok);
+             if (!ok) return set_json(res, 400, {{"ok", false}, {"error", "无效 JSON"}});
+             try {
+               const auto version_id = json_string(input, "versionId");
+               if (!version_id || version_id->empty()) {
+                 return set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
+               }
+               auto saved = store_.restore_chapter(user.id, req.matches[1].str(), req.matches[2].str(), *version_id);
+               if (!saved) return set_json(res, 404, {{"ok", false}, {"error", "找不到这一章"}});
+               set_json(res, 200,
+                        {{"ok", true},
+                         {"chapter",
+                          {{"id", saved->id},
+                           {"title", saved->title},
+                           {"body", saved->body},
+                           {"fact", saved->fact},
+                           {"updatedAt", saved->updated_at}}}});
+             } catch (const AppError& err) {
+               handle_app_error(res, err);
+             } catch (const json::exception&) {
+               set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
+             }
+           });
+
+  svr.Post(R"(/api/v1/novels/([^/]+)/continuity)",
+           [this](const httplib::Request& req, httplib::Response& res) {
+             SessionUser user;
+             if (!require_user(req, auth_, cfg_, user)) return set_json(res, 401, {{"ok", false}, {"error", "未登录"}});
+             bool ok = false;
+             const auto input = parse_body(req, ok);
+             if (!ok) return set_json(res, 400, {{"ok", false}, {"error", "无效 JSON"}});
+             try {
+               const std::string title = input.value("title", "");
+               const std::string body = input.value("body", "");
+               json hits = json::array();
+               for (const auto& hit : store_.check_continuity(user.id, req.matches[1].str(), title, body)) {
+                 hits.push_back({{"kind", hit.kind}, {"detail", hit.detail}});
+               }
+               set_json(res, 200, {{"ok", true}, {"continuity", hits}});
+             } catch (const AppError& err) {
+               handle_app_error(res, err);
+             } catch (const json::exception&) {
+               set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
+             }
+           });
+
+  svr.Post(R"(/api/v1/novels/([^/]+)/agent/stream)",
+           [this, require_db_mutate](const httplib::Request& req, httplib::Response& res) {
+             SessionUser user;
+             if (!require_user(req, auth_, cfg_, user)) return set_json(res, 401, {{"ok", false}, {"error", "未登录"}});
+             if (!require_db_mutate(res)) return;
+             bool ok = false;
+             const auto input = parse_body(req, ok);
+             if (!ok || !input.is_object()) return set_json(res, 400, {{"ok", false}, {"error", "无效 JSON"}});
+             auto job = std::make_shared<AgentInput>();
+             job->novel_id = req.matches[1];
+             try {
+               job->prompt = input.value("prompt", "");
+               job->intent = input.value("intent", "talk");
+               job->view = input.value("view", "agent");
+             } catch (const json::exception&) {
+               return set_json(res, 400, {{"ok", false}, {"error", "字段类型不对"}});
+             }
+             const std::string user_id = user.id;
+             const std::string tools = engine_.tool_schema_json();
+             res.set_header("Cache-Control", "no-cache");
+             res.set_header("X-Accel-Buffering", "no");
+             res.set_chunked_content_provider(
+                 "text/event-stream", [this, job, user_id, tools](size_t, httplib::DataSink& sink) {
+                   try {
+                     stream_agent(store_, tools, user_id, *job, [&](std::string_view frame) {
+                       if (!sink.write) return false;
+                       return sink.write(frame.data(), frame.size());
+                     });
+                   } catch (const std::exception& err) {
+                     const std::string line = std::string("data: {\"state\":\"Failed\",\"kind\":\"error\",\"text\":\"") +
+                                              "写作中断\"}\n\n";
+                     if (sink.write) sink.write(line.data(), line.size());
+                     (void)err;
+                   }
+                   return false;
+                 });
+           });
 
   svr.Post(R"(/api/v1/novels/([^/]+)/agent)", [this](const httplib::Request& req, httplib::Response& res) {
     SessionUser user;

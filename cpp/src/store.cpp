@@ -10,6 +10,8 @@
 
 #include "langao/catalog.hpp"
 #include "langao/errors.hpp"
+#include "langao/graph.hpp"
+#include "langao/secret_box.hpp"
 #include "langao/utf8.hpp"
 #include "langao/whitelist.hpp"
 
@@ -110,6 +112,70 @@ Character map_character(const Database::Row& row) {
   person.role = row.cols[2];
   person.bio = row.cols[3];
   return person;
+}
+
+void insert_version(Database& db, const std::string& id, const std::string& parent, const std::string& chapter_id,
+                    const std::string& novel_id, const std::string& user_id, const std::string& title,
+                    const std::string& body, const std::string& fact) {
+  auto rows = db.query(
+      "insert into chapter_versions (id, chapter_id, novel_id, user_id, parent_id, title, body, fact) "
+      "values ($1, $2, $3, $4, nullif($5, ''), $6, $7, $8) returning id",
+      {id, chapter_id, novel_id, user_id, parent, title, body, fact});
+  if (rows.empty()) throw AppError("没有写入");
+}
+
+const VersionNode* find_version(const VersionChain& chain, std::string_view id) {
+  for (const auto& node : chain.nodes) {
+    if (node.id == id) return &node;
+  }
+  return nullptr;
+}
+
+/** Persist a new head. Returns the fact that must be stored on the chapter row. */
+std::string record_version(Database& db, const std::string& user_id, const std::string& novel_id,
+                           const std::string& chapter_id, const std::string& old_title, const std::string& new_title,
+                           const std::string& old_body, const std::string& old_fact, const std::string& new_body,
+                           std::string_view incoming_fact) {
+  auto latest = db.query(
+      "select id, body, fact from chapter_versions where chapter_id = $1 and user_id = $2 "
+      "order by seq desc limit 1",
+      {chapter_id, user_id});
+  if (!db.last_ok()) throw AppError("没有写入");
+
+  VersionChain chain;
+  bool seed_unwritten = false;
+  std::string seed_title;
+  if (!latest.empty() && latest[0].cols.size() >= 3) {
+    VersionNode head;
+    head.id = latest[0].cols[0];
+    head.body = latest[0].cols[1];
+    head.fact = latest[0].cols[2];
+    chain.nodes.push_back(head);
+    chain.head_id = head.id;
+  } else if (!old_body.empty() || !old_fact.empty()) {
+    VersionNode seed;
+    seed.id = nid("ver");
+    seed.body = old_body;
+    seed.fact = old_fact;
+    chain.nodes.push_back(seed);
+    chain.head_id = seed.id;
+    seed_unwritten = true;
+    seed_title = old_title.empty() ? new_title : old_title;
+  }
+
+  const std::string previous_head = chain.head_id;
+  auto next = commit_version(std::move(chain), nid("ver"), new_body, clip_text(incoming_fact, 400));
+  if (!next) throw AppError("版本链坏了");
+  const auto* head = find_version(*next, next->head_id);
+  if (!head) throw AppError("版本链坏了");
+
+  if (seed_unwritten) {
+    insert_version(db, previous_head, "", chapter_id, novel_id, user_id, seed_title, old_body, old_fact);
+  }
+  if (head->id != previous_head) {
+    insert_version(db, head->id, head->parent_id, chapter_id, novel_id, user_id, new_title, head->body, head->fact);
+  }
+  return head->fact;
 }
 
 }  // namespace
@@ -337,13 +403,29 @@ bool Store::delete_novel(std::string_view user_id, std::string_view novel_id) {
   if (!owned_novel(user_id, novel_id)) return false;
   const std::string uid{user_id};
   const std::string nid_str{novel_id};
-  db_.query("delete from messages where user_id = $1 and novel_id = $2", {uid, nid_str});
-  db_.query("delete from characters where user_id = $1 and novel_id = $2", {uid, nid_str});
-  db_.query("delete from chapters where user_id = $1 and novel_id = $2", {uid, nid_str});
-  db_.query("delete from outline_nodes where user_id = $1 and novel_id = $2", {uid, nid_str});
-  auto rows = db_.query("delete from novels where user_id = $1 and id = $2 returning id", {uid, nid_str});
-  ensure_write(db_);
-  return !rows.empty();
+  bool missing = false;
+  const bool ok = db_.run_tx([&](Database&) {
+    db_.query("delete from messages where user_id = $1 and novel_id = $2", {uid, nid_str});
+    ensure_write(db_);
+    db_.query("delete from characters where user_id = $1 and novel_id = $2", {uid, nid_str});
+    ensure_write(db_);
+    db_.query("delete from chapter_versions where user_id = $1 and novel_id = $2", {uid, nid_str});
+    ensure_write(db_);
+    db_.query("delete from chapters where user_id = $1 and novel_id = $2", {uid, nid_str});
+    ensure_write(db_);
+    db_.query("delete from outline_nodes where user_id = $1 and novel_id = $2", {uid, nid_str});
+    ensure_write(db_);
+    auto rows = db_.query("delete from novels where user_id = $1 and id = $2 returning id", {uid, nid_str});
+    if (!db_.last_ok()) return false;
+    if (rows.empty()) {
+      missing = true;
+      return false;
+    }
+    return true;
+  });
+  if (missing) return false;
+  if (!ok) throw AppError("没有写入");
+  return true;
 }
 
 std::optional<OutlineNode> Store::save_outline_node(std::string_view user_id, const OutlineInput& input) {
@@ -357,6 +439,18 @@ std::optional<OutlineNode> Store::save_outline_node(std::string_view user_id, co
         "select id from outline_nodes where id = $1 and novel_id = $2 and user_id = $3",
         {parent_id, input.novel_id, std::string(user_id)});
     if (parent.empty()) parent_id.clear();
+  }
+  if (!parent_id.empty() && input.id) {
+    auto link_rows = db_.query(
+        "select id, coalesce(parent_id, '') from outline_nodes where novel_id = $1 and user_id = $2",
+        {input.novel_id, std::string(user_id)});
+    std::vector<OutlineLink> links;
+    links.reserve(link_rows.size());
+    for (const auto& row : link_rows) {
+      if (row.cols.size() < 2) continue;
+      links.push_back(OutlineLink{row.cols[0], row.cols[1]});
+    }
+    if (parent_closes_cycle(links, *input.id, parent_id)) throw AppError("大纲不能绕回自己");
   }
 
   if (input.id) {
@@ -450,6 +544,7 @@ std::optional<Chapter> Store::save_chapter(std::string_view user_id, const Chapt
   std::string title = clip_text(input.title, 80);
   if (title.empty()) title = "未命名章节";
   const std::string body = clip_text(input.body, 20000);
+  const std::string incoming_fact = input.fact ? *input.fact : "";
   std::string node_id = input.node_id ? clip_text(*input.node_id, 40) : "";
   if (!node_id.empty()) {
     auto node = db_.query(
@@ -458,44 +553,78 @@ std::optional<Chapter> Store::save_chapter(std::string_view user_id, const Chapt
     if (node.empty()) node_id.clear();
   }
 
-  if (input.id) {
-    auto rows = db_.query(
-        "update chapters set title = $1, body = $2, node_id = nullif($3, ''), updated_at = now() "
-        "where id = $4 and novel_id = $5 and user_id = $6 "
-        "returning id, node_id, title, body, fact, sort_order, updated_at::text",
-        {title, body, node_id, *input.id, input.novel_id, std::string(user_id)});
-    if (rows.empty()) {
-      ensure_write(db_);
-      return std::nullopt;
+  std::optional<Chapter> saved;
+  bool missing = false;
+  const std::string uid{user_id};
+  const bool ok = db_.run_tx([&](Database&) {
+    if (input.id) {
+      auto cur = db_.query(
+          "select body, fact, title from chapters where id = $1 and novel_id = $2 and user_id = $3",
+          {*input.id, input.novel_id, uid});
+      if (!db_.last_ok()) return false;
+      if (cur.empty() || cur[0].cols.size() < 3) {
+        missing = true;
+        return false;
+      }
+      const std::string fact = record_version(db_, uid, input.novel_id, *input.id, cur[0].cols[2], title,
+                                              cur[0].cols[0], cur[0].cols[1], body, incoming_fact);
+      auto rows = db_.query(
+          "update chapters set title = $1, body = $2, fact = $3, node_id = nullif($4, ''), updated_at = now() "
+          "where id = $5 and novel_id = $6 and user_id = $7 "
+          "returning id, node_id, title, body, fact, sort_order, updated_at::text",
+          {title, body, fact, node_id, *input.id, input.novel_id, uid});
+      if (rows.empty()) return false;
+      saved = map_chapter(rows[0]);
+    } else {
+      auto order_rows = db_.query(
+          "select coalesce(max(sort_order), 0) + 1 from chapters where novel_id = $1 and user_id = $2",
+          {input.novel_id, uid});
+      if (!db_.last_ok()) return false;
+      const std::string next = order_rows.empty() || order_rows[0].cols.empty() ? "1" : order_rows[0].cols[0];
+      const std::string id = nid("c");
+      auto inserted = db_.query(
+          "insert into chapters (id, novel_id, user_id, node_id, title, body, sort_order) "
+          "values ($1, $2, $3, nullif($4, ''), $5, $6, $7) returning id",
+          {id, input.novel_id, uid, node_id, title, body, next});
+      if (inserted.empty()) return false;
+      const std::string fact =
+          record_version(db_, uid, input.novel_id, id, "", title, "", "", body, incoming_fact);
+      auto rows = db_.query(
+          "update chapters set fact = $1, updated_at = now() where id = $2 and user_id = $3 "
+          "returning id, node_id, title, body, fact, sort_order, updated_at::text",
+          {fact, id, uid});
+      if (rows.empty()) return false;
+      saved = map_chapter(rows[0]);
     }
-    touch_novel(user_id, input.novel_id);
-    return map_chapter(rows[0]);
-  }
-
-  auto order_rows = db_.query(
-      "select coalesce(max(sort_order), 0) + 1 from chapters where novel_id = $1 and user_id = $2",
-      {input.novel_id, std::string(user_id)});
-  const std::string next = order_rows.empty() || order_rows[0].cols.empty() ? "1" : order_rows[0].cols[0];
-  const std::string id = nid("c");
-  auto rows = db_.query(
-      "insert into chapters (id, novel_id, user_id, node_id, title, body, sort_order) "
-      "values ($1, $2, $3, nullif($4, ''), $5, $6, $7) "
-      "returning id, node_id, title, body, fact, sort_order, updated_at::text",
-      {id, input.novel_id, std::string(user_id), node_id, title, body, next});
-  ensure_write(db_);
-  touch_novel(user_id, input.novel_id);
-  if (rows.empty()) return std::nullopt;
-  return map_chapter(rows[0]);
+    touch_novel(uid, input.novel_id);
+    return true;
+  });
+  if (missing) return std::nullopt;
+  if (!ok || !saved) throw AppError("没有写入");
+  return saved;
 }
 
 bool Store::delete_chapter(std::string_view user_id, std::string_view novel_id,
                            std::string_view chapter_id) {
-  auto rows = db_.query(
-      "delete from chapters where id = $1 and novel_id = $2 and user_id = $3 returning id",
-      {std::string(chapter_id), std::string(novel_id), std::string(user_id)});
-  ensure_write(db_);
-  if (rows.empty()) return false;
-  touch_novel(user_id, novel_id);
+  bool missing = false;
+  const std::string uid{user_id};
+  const bool ok = db_.run_tx([&](Database&) {
+    db_.query("delete from chapter_versions where chapter_id = $1 and user_id = $2",
+              {std::string(chapter_id), uid});
+    ensure_write(db_);
+    auto rows = db_.query(
+        "delete from chapters where id = $1 and novel_id = $2 and user_id = $3 returning id",
+        {std::string(chapter_id), std::string(novel_id), uid});
+    if (!db_.last_ok()) return false;
+    if (rows.empty()) {
+      missing = true;
+      return false;
+    }
+    touch_novel(uid, novel_id);
+    return true;
+  });
+  if (missing) return false;
+  if (!ok) throw AppError("没有写入");
   return true;
 }
 
@@ -560,6 +689,250 @@ bool Store::delete_character(std::string_view user_id, std::string_view novel_id
   if (rows.empty()) return false;
   touch_novel(user_id, novel_id);
   return true;
+}
+
+std::optional<std::vector<ChapterVersionView>> Store::list_versions(std::string_view user_id,
+                                                                   std::string_view novel_id,
+                                                                   std::string_view chapter_id) {
+  if (!db_.connected()) throw AppError("数据库未连接");
+  auto chapter = db_.query(
+      "select id from chapters where id = $1 and novel_id = $2 and user_id = $3",
+      {std::string(chapter_id), std::string(novel_id), std::string(user_id)});
+  if (!db_.last_ok()) throw AppError("没有写入");
+  if (chapter.empty()) return std::nullopt;
+  auto rows = db_.query(
+      "select id, coalesce(parent_id, ''), title, body, fact, created_at::text "
+      "from chapter_versions where chapter_id = $1 and user_id = $2 order by seq asc",
+      {std::string(chapter_id), std::string(user_id)});
+  if (!db_.last_ok()) throw AppError("没有写入");
+  std::vector<ChapterVersionView> out;
+  out.reserve(rows.size());
+  for (const auto& row : rows) {
+    if (row.cols.size() < 6) continue;
+    ChapterVersionView view;
+    view.id = row.cols[0];
+    view.parent_id = row.cols[1];
+    view.title = row.cols[2];
+    view.body = row.cols[3];
+    view.fact = row.cols[4];
+    view.created_at = row.cols[5];
+    out.push_back(std::move(view));
+  }
+  if (!out.empty()) out.back().head = true;
+  return out;
+}
+
+std::optional<Chapter> Store::restore_chapter(std::string_view user_id, std::string_view novel_id,
+                                              std::string_view chapter_id, std::string_view version_id) {
+  if (!owned_novel(user_id, novel_id)) return std::nullopt;
+  std::optional<Chapter> saved;
+  bool missing_chapter = false;
+  bool not_ancestor = false;
+  const std::string uid{user_id};
+  const bool ok = db_.run_tx([&](Database&) {
+    auto chapter = db_.query(
+        "select title from chapters where id = $1 and novel_id = $2 and user_id = $3",
+        {std::string(chapter_id), std::string(novel_id), uid});
+    if (!db_.last_ok()) return false;
+    if (chapter.empty()) {
+      missing_chapter = true;
+      return false;
+    }
+    auto rows = db_.query(
+        "select id, coalesce(parent_id, ''), title, body, fact from chapter_versions "
+        "where chapter_id = $1 and user_id = $2 order by seq asc",
+        {std::string(chapter_id), uid});
+    if (!db_.last_ok()) return false;
+    if (rows.empty()) {
+      not_ancestor = true;
+      return false;
+    }
+    VersionChain chain;
+    std::string target_title;
+    for (const auto& row : rows) {
+      if (row.cols.size() < 5) continue;
+      VersionNode node;
+      node.id = row.cols[0];
+      node.parent_id = row.cols[1];
+      node.body = row.cols[3];
+      node.fact = row.cols[4];
+      if (node.id == version_id) target_title = row.cols[2];
+      chain.nodes.push_back(std::move(node));
+    }
+    if (chain.nodes.empty()) {
+      not_ancestor = true;
+      return false;
+    }
+    chain.head_id = chain.nodes.back().id;
+    auto next = restore_version(std::move(chain), nid("ver"), version_id);
+    if (!next) {
+      not_ancestor = true;
+      return false;
+    }
+    const VersionNode* head = nullptr;
+    for (const auto& node : next->nodes) {
+      if (node.id == next->head_id) head = &node;
+    }
+    if (!head) return false;
+    insert_version(db_, head->id, head->parent_id, std::string(chapter_id), std::string(novel_id), uid,
+                   target_title.empty() ? chapter[0].cols[0] : target_title, head->body, head->fact);
+    auto updated = db_.query(
+        "update chapters set title = $1, body = $2, fact = $3, updated_at = now() "
+        "where id = $4 and novel_id = $5 and user_id = $6 "
+        "returning id, node_id, title, body, fact, sort_order, updated_at::text",
+        {target_title.empty() ? chapter[0].cols[0] : target_title, head->body, head->fact,
+         std::string(chapter_id), std::string(novel_id), uid});
+    if (updated.empty()) return false;
+    saved = map_chapter(updated[0]);
+    touch_novel(uid, novel_id);
+    return true;
+  });
+  if (missing_chapter) return std::nullopt;
+  if (not_ancestor) throw AppError("这一版不在当前历史上");
+  if (!ok || !saved) throw AppError("没有写入");
+  return saved;
+}
+
+std::vector<ContinuityHit> Store::check_continuity(std::string_view user_id, std::string_view novel_id,
+                                                   std::string_view proposed_title, std::string_view proposed_body) {
+  if (!db_.connected()) throw AppError("数据库未连接");
+  auto novel = owned_novel(user_id, novel_id);
+  if (!novel) throw AppError("找不到这部作品");
+  std::vector<std::string> names;
+  for (const auto& row : db_.query(
+           "select name from characters where novel_id = $1 and user_id = $2 order by sort_order asc",
+           {std::string(novel_id), std::string(user_id)})) {
+    if (!row.cols.empty() && !row.cols[0].empty()) names.push_back(row.cols[0]);
+  }
+  std::vector<ContinuityChapter> chapters;
+  for (const auto& row : db_.query(
+           "select title, body from chapters where novel_id = $1 and user_id = $2 order by sort_order asc",
+           {std::string(novel_id), std::string(user_id)})) {
+    if (row.cols.size() < 2) continue;
+    chapters.push_back(ContinuityChapter{row.cols[0], row.cols[1]});
+  }
+  return continuity_check(names, chapters, novel->ledger, proposed_title, proposed_body);
+}
+
+ModelDoor Store::open_model(std::string_view user_id) {
+  ModelDoor door;
+  ensure_account(user_id);
+  auto rows = db_.query(
+      "select base_url, model, api_key, thinking from profiles where user_id = $1 limit 1",
+      {std::string(user_id)});
+  if (!db_.last_ok()) {
+    door.error = "没有写入";
+    return door;
+  }
+  if (rows.empty() || rows[0].cols.size() < 4 || rows[0].cols[0].empty() || rows[0].cols[1].empty()) {
+    door.error = "还没有连接模型";
+    return door;
+  }
+  if (rows[0].cols[2].empty()) {
+    door.error = "还没有密钥";
+    return door;
+  }
+  try {
+    door.url = public_chat_url(rows[0].cols[0]);
+  } catch (const std::exception& err) {
+    door.error = err.what();
+    return door;
+  }
+  try {
+    door.api_key = open_secret(rows[0].cols[2], user_id, secrets_);
+  } catch (const std::exception&) {
+    door.error = "密钥打不开";
+    return door;
+  }
+  if (door.api_key.empty()) {
+    door.error = "还没有密钥";
+    return door;
+  }
+  door.model = rows[0].cols[1];
+  door.ok = true;
+  return door;
+}
+
+bool Store::commit_staged(std::string_view user_id, std::string_view novel_id, const StagedWrites& staged) {
+  if (!staged.chapter && !staged.ledger && staged.characters.empty()) return true;
+  if (!owned_novel(user_id, novel_id)) return false;
+  const std::string uid{user_id};
+  const std::string novel{novel_id};
+  return db_.run_tx([&](Database&) {
+    if (staged.chapter) {
+      const std::string title = clip_text(staged.chapter->title, 80);
+      if (title.empty()) throw AppError("请写一个章名");
+      const std::string body = clip_text(staged.chapter->body, 20000);
+      const std::string so_far = clip_text(staged.chapter->so_far, 2400);
+      auto found = db_.query(
+          "select id, body, fact, title from chapters where novel_id = $1 and user_id = $2 and title = $3 limit 1",
+          {novel, uid, title});
+      if (!db_.last_ok()) return false;
+      if (!found.empty() && found[0].cols.size() >= 4) {
+        const std::string fact = record_version(db_, uid, novel, found[0].cols[0], found[0].cols[3], title,
+                                                found[0].cols[1], found[0].cols[2], body, staged.chapter->fact);
+        auto updated = db_.query(
+            "update chapters set body = $1, fact = $2, updated_at = now() "
+            "where id = $3 and user_id = $4 returning id",
+            {body, fact, found[0].cols[0], uid});
+        if (updated.empty()) return false;
+      } else {
+        auto order_rows = db_.query(
+            "select coalesce(max(sort_order), 0) + 1 from chapters where novel_id = $1 and user_id = $2",
+            {novel, uid});
+        if (!db_.last_ok()) return false;
+        const std::string next = order_rows.empty() || order_rows[0].cols.empty() ? "1" : order_rows[0].cols[0];
+        const std::string id = nid("c");
+        auto inserted = db_.query(
+            "insert into chapters (id, novel_id, user_id, title, body, sort_order) "
+            "values ($1, $2, $3, $4, $5, $6) returning id",
+            {id, novel, uid, title, body, next});
+        if (inserted.empty()) return false;
+        const std::string fact = record_version(db_, uid, novel, id, "", title, "", "", body, staged.chapter->fact);
+        auto updated = db_.query("update chapters set fact = $1 where id = $2 and user_id = $3 returning id",
+                                 {fact, id, uid});
+        if (updated.empty()) return false;
+      }
+      if (!so_far.empty()) {
+        db_.query("update novels set so_far = $1 where id = $2 and user_id = $3", {so_far, novel, uid});
+        ensure_write(db_);
+      }
+    }
+    if (staged.ledger) {
+      db_.query("update novels set ledger = $1 where id = $2 and user_id = $3",
+                {clip_text(*staged.ledger, 8000), novel, uid});
+      ensure_write(db_);
+    }
+    for (const auto& person : staged.characters) {
+      const std::string name = clip_text(person.name, 40);
+      if (name.empty()) throw AppError("人物需要一个名字");
+      const std::string role = clip_text(person.role, 80);
+      const std::string bio = clip_text(person.bio, 2400);
+      auto same = db_.query(
+          "select id from characters where novel_id = $1 and user_id = $2 and name = $3 limit 1",
+          {novel, uid, name});
+      if (!db_.last_ok()) return false;
+      if (!same.empty()) {
+        auto updated = db_.query(
+            "update characters set role = $1, bio = $2 where id = $3 and user_id = $4 returning id",
+            {role, bio, same[0].cols[0], uid});
+        if (updated.empty()) return false;
+      } else {
+        auto order_rows = db_.query(
+            "select coalesce(max(sort_order), 0) + 1 from characters where novel_id = $1 and user_id = $2",
+            {novel, uid});
+        if (!db_.last_ok()) return false;
+        const std::string next = order_rows.empty() || order_rows[0].cols.empty() ? "1" : order_rows[0].cols[0];
+        auto inserted = db_.query(
+            "insert into characters (id, novel_id, user_id, name, role, bio, sort_order) "
+            "values ($1, $2, $3, $4, $5, $6, $7) returning id",
+            {nid("p"), novel, uid, name, role, bio, next});
+        if (inserted.empty()) return false;
+      }
+    }
+    touch_novel(uid, novel);
+    return true;
+  });
 }
 
 }  // namespace langao

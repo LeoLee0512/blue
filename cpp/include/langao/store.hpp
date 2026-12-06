@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "langao/db.hpp"
+#include "langao/graph.hpp"
 #include "langao/secret_box.hpp"
 #include "langao/types.hpp"
 
@@ -37,6 +38,44 @@ struct ChapterInput {
   std::string title;
   std::string body;
   std::optional<std::string> node_id;
+  std::optional<std::string> fact;
+};
+
+struct ChapterVersionView {
+  std::string id;
+  std::string parent_id;
+  std::string title;
+  std::string body;
+  std::string fact;
+  std::string created_at;
+  bool head{false};
+};
+
+struct StagedChapter {
+  std::string title;
+  std::string body;
+  std::string so_far;
+  std::string fact;
+};
+
+struct StagedCharacter {
+  std::string name;
+  std::string role;
+  std::string bio;
+};
+
+struct StagedWrites {
+  std::optional<StagedChapter> chapter;
+  std::optional<std::string> ledger;
+  std::vector<StagedCharacter> characters;
+};
+
+struct ModelDoor {
+  bool ok{false};
+  std::string error;
+  std::string url;
+  std::string api_key;
+  std::string model;
 };
 
 struct CharacterInput {
@@ -66,6 +105,15 @@ class Store {
 
   std::optional<Chapter> save_chapter(std::string_view user_id, const ChapterInput& input);
   bool delete_chapter(std::string_view user_id, std::string_view novel_id, std::string_view chapter_id);
+  std::optional<std::vector<ChapterVersionView>> list_versions(std::string_view user_id, std::string_view novel_id,
+                                                               std::string_view chapter_id);
+  std::optional<Chapter> restore_chapter(std::string_view user_id, std::string_view novel_id,
+                                         std::string_view chapter_id, std::string_view version_id);
+  std::vector<ContinuityHit> check_continuity(std::string_view user_id, std::string_view novel_id,
+                                              std::string_view proposed_title, std::string_view proposed_body);
+  ModelDoor open_model(std::string_view user_id);
+  /** Apply staged agent writes in one transaction. False rolls back. */
+  bool commit_staged(std::string_view user_id, std::string_view novel_id, const StagedWrites& staged);
 
   std::optional<Character> save_character(std::string_view user_id, const CharacterInput& input);
   bool delete_character(std::string_view user_id, std::string_view novel_id, std::string_view character_id);

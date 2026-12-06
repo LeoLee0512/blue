@@ -21,7 +21,9 @@ add_library(langao_core
   src/db.cpp
   src/auth.cpp
   src/store.cpp
+  src/agent_stream.cpp
   src/engine.cpp
+  src/graph.cpp
   src/http_server.cpp
 )
 
@@ -76,4 +78,13 @@ if(LANGAO_BUILD_TESTS)
   add_executable(langao_auth_cookie_test tests/auth_cookie_test.cpp)
   target_link_libraries(langao_auth_cookie_test PRIVATE langao_core)
   add_test(NAME auth_cookie COMMAND langao_auth_cookie_test)
+
+  add_executable(langao_graph_test tests/graph_test.cpp)
+  target_link_libraries(langao_graph_test PRIVATE langao_core)
+  add_test(NAME graph COMMAND langao_graph_test)
+
+  add_executable(langao_include_graph_test tests/include_graph_test.cpp)
+  target_link_libraries(langao_include_graph_test PRIVATE langao_core)
+  target_compile_definitions(langao_include_graph_test PRIVATE LANGAO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME include_graph COMMAND langao_include_graph_test)
 endif()

@@ -1,7 +1,10 @@
+#include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 #include "langao/auth.hpp"
 #include "langao/config.hpp"
@@ -53,10 +56,23 @@ int main() {
       std::cerr << "database connect failed: " << db.last_error() << '\n';
       if (is_production() || cfg.auth_enabled) return EXIT_FAILURE;
     } else if (db.connected()) {
-      const auto schema = cfg.sql_root + "/0001_schema.sql";
-      if (!db.exec_file(schema)) {
-        std::cerr << "schema apply failed: " << db.last_error() << '\n';
+      std::vector<std::filesystem::path> sqls;
+      std::error_code ec;
+      for (const auto& entry : std::filesystem::directory_iterator(cfg.sql_root, ec)) {
+        if (ec) break;
+        if (entry.path().extension() == ".sql") sqls.push_back(entry.path());
+      }
+      std::sort(sqls.begin(), sqls.end());
+      if (sqls.empty()) {
+        std::cerr << "no schema files in " << cfg.sql_root << '\n';
         if (is_production() || cfg.auth_enabled) return EXIT_FAILURE;
+      }
+      for (const auto& file : sqls) {
+        if (!db.exec_file(file.string())) {
+          std::cerr << "schema apply failed: " << file.string() << " " << db.last_error() << '\n';
+          if (is_production() || cfg.auth_enabled) return EXIT_FAILURE;
+          break;
+        }
       }
     } else {
       std::cerr << "DATABASE_URL unset — running without persistence\n";

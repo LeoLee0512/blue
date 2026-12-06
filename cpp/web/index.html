@@ -11,13 +11,13 @@
     <main class="shell">
       <header class="brand-block">
         <p class="brand">蓝稿</p>
-        <p class="tag">C/C++ 全栈重写 · P1 鉴权与稿库</p>
+        <p class="tag">C/C++ 全栈重写 · 版本链、写前检查、流式写作</p>
       </header>
       <section class="panel">
         <h1>写作台底座已换轨</h1>
         <p class="lede">
-          本页由原生服务托管。P1 已接通注册/登录会话与小说大纲章节人物 CRUD；P2 将接通 Agent
-          工具循环。现有 Node/TS 书桌仍作行为对照。
+          本页由原生服务托管。章节按持久链表留版本，回退只追加不删历史；写下一章前会报告近名和断线。
+          流式写作走 <code>POST /api/v1/novels/:id/agent/stream</code>，落库只发生在提交。Node/TS 书桌仍作行为对照。
         </p>
         <div class="actions">
           <button id="healthBtn" type="button">检查服务</button>

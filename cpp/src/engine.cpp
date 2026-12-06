@@ -108,13 +108,8 @@ AgentResult Engine::run_agent(std::string_view user_id, const AgentInput& input)
     return result;
   }
 
-  // P0: contract surface only — full LLM tool loop arrives in P2.
   result.ok = true;
-  result.reply =
-      "蓝稿 C++ 引擎骨架已就绪。系统提示与工具契约已装载；完整三轮工具循环将在 P2 接通。"
-      "当前人格：" +
-      stable_system_prompt().substr(0, 24) + "…";
-  (void)input;
+  result.reply = "同步接口不落稿。流式写作走 POST /api/v1/novels/" + input.novel_id + "/agent/stream。";
   return result;
 }
 
